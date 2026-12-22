@@ -1,0 +1,244 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Link, useNavigate, useParams } from 'react-router-dom';
+import toast from 'react-hot-toast';
+import { ArrowLeft, Check, Copy, Download, FileText, MoreHorizontal, Pencil, Save, Trash2, Info, CopyPlus, Loader2 } from 'lucide-react';
+import { api, errMsg, isCancel } from '../lib/api';
+import { useAuth } from '../context/Auth';
+import { Button, BriefStatusBadge, ConfirmDialog, ErrorState, Logo, Menu, Modal } from '../components/ui';
+import { AnalysisOverview, BriefFieldCard, CompletenessChecklist, InputPanel, LoadingResult, QuestionsPanel, RequestViewer, MAX_CHARS } from '../components/workspace';
+import { briefToText, copyText, cx, countsOf, download, FIELD_KEYS } from '../lib/utils';
+
+const statusOf = (fields) => { const c = countsOf(fields); return c.missing === 0 && c.unclear === 0 ? 'completed' : c.confirmed === 0 ? 'draft' : 'needs_review'; };
+
+function GuestHeader() {
+  return (
+    <header className="sticky top-0 z-20 border-b border-line bg-white">
+      <div className="mx-auto flex h-16 max-w-[1440px] items-center justify-between px-4 lg:px-8">
+        <div className="flex items-center gap-3"><Logo /><span className="hidden rounded-full bg-soft px-2.5 py-1 text-xs font-semibold text-muted sm:inline">Guest Workspace</span></div>
+        <div className="flex items-center gap-2"><Button as={Link} to="/login" variant="secondary" size="sm">Login</Button><Button as={Link} to="/register" size="sm">Create Account</Button></div>
+      </div>
+    </header>
+  );
+}
+
+export default function Workspace({ guest = false }) {
+  const { id: routeId } = useParams();
+  const id = guest ? null : routeId;
+  const nav = useNavigate();
+  const { user } = useAuth();
+  const signedIn = !!user && !guest;
+
+  const [text, setText] = useState('');
+  const [title, setTitle] = useState('');
+  const [save, setSave] = useState(true);
+  const [samples, setSamples] = useState([]);
+  const [phase, setPhase] = useState('input'); // input | loading | result | error
+  const [loadError, setLoadError] = useState('');
+  const [inputError, setInputError] = useState('');
+  const [data, setData] = useState(null);
+  const [activeKey, setActiveKey] = useState(null);
+  const [pulseKey, setPulseKey] = useState(null);
+  const [dirty, setDirty] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [limitNote, setLimitNote] = useState(null);
+  const [delOpen, setDelOpen] = useState(false);
+  const [delBusy, setDelBusy] = useState(false);
+  const [renaming, setRenaming] = useState(false);
+  const [newTitle, setNewTitle] = useState('');
+  const abort = useRef(null);
+  const dataRef = useRef(null);
+  dataRef.current = data;
+
+  useEffect(() => { api.samples().then((d) => setSamples(d.items)).catch(() => {}); }, []);
+
+  /* load a saved brief */
+  const load = useCallback(async (briefId) => {
+    setPhase('loading'); setLoadError('');
+    try {
+      const { brief } = await api.brief(briefId);
+      setData(brief); setText(brief.requestText); setDirty(false); setPhase('result');
+    } catch (e) { setLoadError(errMsg(e, 'Could not load this brief.')); setPhase('error'); }
+  }, []);
+  useEffect(() => {
+    if (id && id !== 'new') { if (dataRef.current?.id !== id) load(id); }
+    else if (!guest) { setData(null); setPhase('input'); setText(''); setTitle(''); setDirty(false); }
+  }, [id, guest, load]);
+
+  /* analyse */
+  const analyze = async () => {
+    setInputError('');
+    if (!text.trim()) return setInputError('Paste a client request first.');
+    const ctrl = new AbortController();
+    abort.current = ctrl;
+    setPhase('loading');
+    try {
+      const r = await api.analyze({ text, title: title || undefined, save: signedIn ? save : false }, ctrl.signal);
+      const res = r.result;
+      setData({ id: r.briefId, title: title || text.replace(/\s+/g, ' ').slice(0, 60), requestText: text, fields: res.fields, questions: res.questions, vagueSpans: res.vagueSpans, model: res.model, createdAt: new Date().toISOString() });
+      setLimitNote(guest ? r.remaining : null);
+      setPhase('result'); setDirty(false); setActiveKey(null);
+      toast.success('Analysis completed');
+      if (r.briefId) nav(`/workspace/${r.briefId}`, { replace: true });
+    } catch (e) {
+      if (isCancel(e)) { setPhase('input'); return; }
+      setInputError(errMsg(e)); setPhase('input'); toast.error(errMsg(e));
+    }
+  };
+  const cancel = () => { abort.current?.abort(); setPhase('input'); };
+
+  /* edits */
+  const patchField = (key, p) => {
+    setData((d) => ({ ...d, fields: d.fields.map((f) => (f.key === key ? { ...f, ...p } : f)) }));
+    setDirty(true);
+  };
+  const patchQuestion = (key, p) => {
+    setData((d) => ({ ...d, questions: d.questions.map((q) => (q.key === key ? { ...q, ...p } : q)) }));
+    setDirty(true);
+  };
+  const select = (key) => {
+    setActiveKey(key); setPulseKey(key);
+    document.getElementById(`field-${key}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    setTimeout(() => setPulseKey((k) => (k === key ? null : k)), 1000);
+  };
+  const selectQuote = (key) => {
+    setActiveKey(key);
+    if (window.matchMedia('(max-width: 1023px)').matches) document.getElementById('request-card')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
+
+  /* persistence */
+  const persist = useCallback(async (silent) => {
+    const d = dataRef.current;
+    if (!d?.id || !signedIn) return;
+    setSaving(true);
+    try {
+      const { brief } = await api.patchBrief(d.id, {
+        title: d.title,
+        fields: d.fields.map(({ key, status, value }) => ({ key, status, value })),
+        questions: d.questions.map(({ key, text, resolved }) => ({ key, text, resolved })),
+      });
+      setDirty(false);
+      setData((cur) => ({ ...cur, title: brief.title }));
+      if (!silent) toast.success('Brief saved');
+    } catch (e) { toast.error(errMsg(e, 'Could not save changes.')); } finally { setSaving(false); }
+  }, [signedIn]);
+  useEffect(() => {
+    if (!dirty || !signedIn || !data?.id) return;
+    const t = setTimeout(() => persist(true), 1500);
+    return () => clearTimeout(t);
+  }, [dirty, data, signedIn, persist]);
+
+  const rename = async () => {
+    const t = newTitle.trim();
+    if (!t) return;
+    setData((d) => ({ ...d, title: t })); setRenaming(false);
+    if (data.id) { try { await api.patchBrief(data.id, { title: t }); toast.success('Brief renamed'); } catch (e) { toast.error(errMsg(e)); } }
+  };
+  const duplicate = async () => {
+    try { const { brief } = await api.duplicateBrief(data.id); toast.success('Brief duplicated'); nav(`/workspace/${brief.id}`); } catch (e) { toast.error(errMsg(e)); }
+  };
+  const remove = async () => {
+    setDelBusy(true);
+    try { await api.deleteBrief(data.id); toast.success('Brief deleted'); nav('/history'); } catch (e) { toast.error(errMsg(e)); setDelBusy(false); }
+  };
+  const exportMd = () => { download(`${(data.title || 'brief').replace(/[^\w-]+/g, '-').slice(0, 50)}.md`, briefToText(data.title, data.fields, data.questions)); toast.success('Brief downloaded'); };
+  const copyBrief = async () => { (await copyText(briefToText(data.title, data.fields, data.questions))) ? toast.success('Brief copied to clipboard') : toast.error('Could not copy'); };
+  const reset = () => { if (guest) { setData(null); setPhase('input'); setDirty(false); } else nav('/workspace/new'); };
+
+  const hasResult = phase === 'result' && data;
+  const busyLoad = phase === 'loading' && !!id && id !== 'new' && !data;
+
+  const body = (
+    <div className={cx('space-y-5', guest && 'mx-auto w-full max-w-[1440px] px-4 py-7 lg:px-8')}>
+      {guest && !hasResult && (
+        <div>
+          <h1 className="text-[26px] font-bold tracking-tight">Turn your request into a clear brief.</h1>
+          <p className="mt-1 text-sm text-muted">Paste a client message to extract requirements and identify missing information.</p>
+        </div>
+      )}
+      {!guest && !hasResult && phase !== 'error' && (
+        <div><h1 className="text-[26px] font-bold tracking-tight">New Brief</h1><p className="mt-1 text-sm text-muted">Paste a client message to extract requirements and identify missing information.</p></div>
+      )}
+
+      {phase === 'error' && <div className="card"><ErrorState message={loadError} onRetry={() => load(id)} /></div>}
+
+      {!busyLoad && phase !== 'error' && (
+        <InputPanel text={text} setText={setText} title={title} setTitle={setTitle} save={save} setSave={setSave} canSave={signedIn && !hasResult}
+          onAnalyze={analyze} loading={phase === 'loading'} onCancel={cancel} samples={samples} error={inputError} collapsed={hasResult} onExpand={reset} />
+      )}
+
+      {guest && !hasResult && (
+        <p className="flex items-start gap-2 text-xs text-muted"><Info className="mt-0.5 h-3.5 w-3.5 shrink-0" /> Guests can run a few analyses per hour and nothing is saved. <Link to="/register" className="font-semibold text-brand hover:underline">Create an account</Link> to keep your briefs.</p>
+      )}
+
+      {phase === 'loading' && <LoadingResult />}
+
+      {hasResult && (
+        <>
+          <div className="flex flex-wrap items-start justify-between gap-4">
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2.5">
+                <h1 className="truncate pb-0.5 text-[22px] font-bold leading-snug tracking-tight sm:text-[26px]">{data.title}</h1>
+                <BriefStatusBadge status={statusOf(data.fields)} />
+                {signedIn && data.id && <button className="icon-btn" aria-label="Rename brief" onClick={() => { setNewTitle(data.title); setRenaming(true); }}><Pencil className="h-4 w-4" /></button>}
+              </div>
+              <p className="mt-1 flex items-center gap-1.5 text-xs text-muted" aria-live="polite">
+                {saving ? <><Loader2 className="h-3 w-3 animate-spin" /> Saving…</> : dirty ? 'Unsaved changes' : data.id ? <><Check className="h-3 w-3 text-ok" /> All changes saved</> : 'Not saved - this brief only lives in this tab'}
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              {signedIn && data.id && <Button icon={Save} onClick={() => persist(false)} loading={saving} disabled={!dirty}>Save Changes</Button>}
+              <Menu label="Export" trigger={<span className="btn-secondary cursor-pointer"><Download className="h-4 w-4" /> Export</span>}
+                items={[{ label: 'Download as Markdown', icon: FileText, onClick: exportMd }, { label: 'Copy as text', icon: Copy, onClick: copyBrief }]} />
+              {signedIn && data.id && (
+                <Menu label="More options" trigger={<span className="icon-btn cursor-pointer border border-line bg-white !h-10 !w-10"><MoreHorizontal className="h-4 w-4" /></span>}
+                  items={[{ label: 'Rename', icon: Pencil, onClick: () => { setNewTitle(data.title); setRenaming(true); } }, { label: 'Duplicate', icon: CopyPlus, onClick: duplicate }, { label: 'Delete brief', icon: Trash2, danger: true, onClick: () => setDelOpen(true) }]} />
+              )}
+            </div>
+          </div>
+
+          {guest && (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-indigo-100 bg-brand-tint px-4 py-3 text-[13px]">
+              <span className="text-slate-700"><Info className="mr-1.5 inline h-4 w-4 text-brand" />Edits here stay in this tab and nothing is saved. Create an account to save briefs{limitNote != null && ` (${limitNote} guest ${limitNote === 1 ? 'analysis' : 'analyses'} left this hour)`}.</span>
+              <Link to="/register" className="font-semibold text-brand hover:underline">Create account</Link>
+            </div>
+          )}
+
+          <div className="grid items-start gap-5 lg:grid-cols-[38%_minmax(0,1fr)]">
+            <div className="space-y-5 lg:sticky lg:top-24">
+              <RequestViewer text={data.requestText} fields={data.fields} vagueSpans={data.vagueSpans || []} activeKey={activeKey} onSelect={select} createdAt={data.createdAt} />
+              <AnalysisOverview fields={data.fields} />
+            </div>
+            <div className="min-w-0 space-y-5">
+              <section className="card">
+                <header className="border-b border-line px-5 py-4"><h2 className="text-[15px] font-semibold">Generated Project Brief</h2><p className="mt-0.5 text-xs text-muted">Review and refine the information extracted from the request.</p></header>
+                <div className="space-y-3 p-4">
+                  {FIELD_KEYS.map((k) => data.fields.find((f) => f.key === k)).filter(Boolean).map((f) => (
+                    <BriefFieldCard key={f.key} field={f} active={activeKey === f.key} pulse={pulseKey === f.key} onSelectQuote={() => selectQuote(f.key)} onChange={(p) => patchField(f.key, p)} />
+                  ))}
+                </div>
+              </section>
+              <CompletenessChecklist fields={data.fields} />
+              <QuestionsPanel questions={data.questions} fields={data.fields} onChange={patchQuestion} />
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line pt-5">
+            <Button variant="ghost" as={Link} to={guest ? '/' : '/dashboard'} icon={ArrowLeft}>{guest ? 'Back to home' : 'Back to Dashboard'}</Button>
+            <div className="flex flex-wrap gap-2">
+              {signedIn && data.id && <Button icon={Save} onClick={() => persist(false)} loading={saving} disabled={!dirty}>Save Brief</Button>}
+              <Button variant="secondary" icon={Download} onClick={exportMd}>Export Brief</Button>
+            </div>
+          </div>
+        </>
+      )}
+
+      <ConfirmDialog open={delOpen} onClose={() => setDelOpen(false)} onConfirm={remove} loading={delBusy} title="Delete this brief?" description={`“${data?.title || ''}” will be permanently deleted. This cannot be undone.`} confirmLabel="Delete brief" />
+      <Modal open={renaming} onClose={() => setRenaming(false)} title="Rename brief" footer={<><Button variant="secondary" onClick={() => setRenaming(false)}>Cancel</Button><Button onClick={rename} disabled={!newTitle.trim()}>Save</Button></>}>
+        <input className="input" value={newTitle} maxLength={120} onChange={(e) => setNewTitle(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && rename()} aria-label="Brief title" />
+      </Modal>
+    </div>
+  );
+
+  if (guest) return <div className="min-h-screen bg-page"><GuestHeader />{body}</div>;
+  return body;
+}
