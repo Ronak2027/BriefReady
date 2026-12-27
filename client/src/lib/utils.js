@@ -153,6 +153,8 @@ export function parseGuestState(raw) {
       phase,
       limitNote: typeof parsed.limitNote === 'number' ? parsed.limitNote : null,
       dirty: !!parsed.dirty,
+      replyDraft: typeof parsed.replyDraft === 'string' ? parsed.replyDraft : '',
+      replySummary: parsed.replySummary && typeof parsed.replySummary === 'object' ? parsed.replySummary : null,
     };
   } catch {
     return null;

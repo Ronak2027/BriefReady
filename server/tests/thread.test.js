@@ -272,3 +272,82 @@ test('P2-3 verifyThreadFields handles multi-message deadline history, conflictin
   });
   assert.equal(ruled.status, 'unclear');
 });
+
+test('P3-pre Fixes A, B, C, D: additions keep multi-message evidence, same date in two formats is not a conflict, Forwarded separator, trailing comma', () => {
+  // Fix A: additions across 2 messages keep both quotes in evidence and empty history
+  const msgsA = [
+    { id: 'm1', order: 0, sender: 'Client', role: 'client', sentAt: '2 Dec 2026', kind: 'request', text: 'I need customer login and a photo gallery.' },
+    { id: 'm2', order: 1, sender: 'Client', role: 'client', sentAt: '5 Dec 2026', kind: 'reply', text: 'Payments through Razorpay too.' },
+  ];
+  const fA = verifyThreadFields(
+    msgsA,
+    FIELD_KEYS.map((key) =>
+      key === 'features'
+        ? {
+            key,
+            status: 'confirmed',
+            value: 'Customer login, photo gallery, Razorpay payments',
+            evidence: [
+              { messageId: 'm1', quote: 'customer login and a photo gallery' },
+              { messageId: 'm2', quote: 'Payments through Razorpay' },
+            ],
+            history: [],
+            vagueTerms: [],
+          }
+        : { key, status: 'missing', value: '', evidence: [], history: [], vagueTerms: [] },
+    ),
+  );
+  const featA = fA.find((f) => f.key === 'features');
+  assert.equal(featA.status, 'confirmed');
+  assert.equal(featA.evidence.length, 2);
+  assert.equal(featA.history.length, 0);
+
+  // Fix A2: when replaced in history, old quote must not stay in current evidence
+  const fA2 = verifyThreadFields(
+    [
+      { id: 'm1', order: 0, sender: 'Client', role: 'client', sentAt: '2 Dec 2026', kind: 'request', text: 'We will send the photos.' },
+      { id: 'm2', order: 1, sender: 'Client', role: 'client', sentAt: '5 Dec 2026', kind: 'reply', text: 'Actually you should provide all the photos.' },
+    ],
+    FIELD_KEYS.map((key) =>
+      key === 'content'
+        ? {
+            key,
+            status: 'confirmed',
+            value: 'Freelancer provides all photos',
+            evidence: [
+              { messageId: 'm1', quote: 'We will send the photos' },
+              { messageId: 'm2', quote: 'you should provide all the photos' },
+            ],
+            history: [{ value: 'Client sends photos', status: 'confirmed', evidence: [{ messageId: 'm1', quote: 'We will send the photos' }] }],
+            vagueTerms: [],
+          }
+        : { key, status: 'missing', value: '', evidence: [], history: [], vagueTerms: [] },
+    ),
+  );
+  const contA2 = fA2.find((f) => f.key === 'content');
+  assert.equal(contA2.evidence.length, 1);
+  assert.equal(contA2.evidence[0].messageId, 'm2');
+
+  // Fix B: "15 January 2027" and "15/01/2027" are the same date -> NOT a conflict
+  const fB = verifyThreadFields(
+    [
+      { id: 'm1', order: 0, sender: 'Client', role: 'client', sentAt: '2 Dec 2026', kind: 'request', text: 'Launch on 15 January 2027.' },
+      { id: 'm2', order: 1, sender: 'Client', role: 'client', sentAt: '5 Dec 2026', kind: 'reply', text: 'Confirming launch 15/01/2027.' },
+    ],
+    FIELD_KEYS.map((key) =>
+      key === 'deadline'
+        ? { key, status: 'confirmed', value: '15 January 2027', evidence: [{ messageId: 'm1', quote: 'Launch on 15 January 2027' }], history: [], vagueTerms: [] }
+        : { key, status: 'missing', value: '', evidence: [], history: [], vagueTerms: [] },
+    ),
+  );
+  assert.equal(fB.find((f) => f.key === 'deadline').status, 'confirmed');
+
+  // Fix C: Forwarded message separator is not treated as a separate message
+  const fwd = parseThread('---------- Forwarded message ---------\nFrom: Amit\nDate: 2 Dec 2026\nNeed a bakery site.\n\nFrom: Amit\nDate: 5 Dec 2026\nAdd Razorpay.');
+  assert.equal(fwd.length, 2);
+  assert.equal(fwd.some((m) => /Forwarded message/i.test(m.text)), false);
+
+  // Fix D: trailing comma stripped from sender name
+  const comma = parseThread('Reply here.\n\nOn 5 Dec 2026, Amit Shah, wrote:\n> Initial request.');
+  assert.equal(comma[0].sender, 'Amit Shah');
+});

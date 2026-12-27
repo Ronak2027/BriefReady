@@ -2,10 +2,12 @@ import { Router } from 'express';
 import mongoose from 'mongoose';
 import { z } from 'zod';
 import { Brief, AnalysisLog } from '../models/index.js';
-import { AppError, parse, wrap } from '../utils/index.js';
+import { AppError, parse, wrap, hashIp, clientIp } from '../utils/index.js';
 import { requireAuth } from '../middleware/index.js';
 import { FIELD_KEYS, STATUSES } from '../config/index.js';
-import { countStatuses, getLexicon, getSettings, normaliseBrief } from '../services/core.js';
+import { appendReplyMessages, countStatuses, getLexicon, getSettings, mergeReply, normaliseBrief } from '../services/core.js';
+import { analyzeText } from '../services/analysis.js';
+import { MODEL } from '../services/gemini.js';
 
 const r = Router();
 r.use(requireAuth);
@@ -119,7 +121,7 @@ r.patch(
     const d = parse(
       z.object({
         title: z.string().trim().min(1).max(120).optional(),
-        fields: z.array(z.object({ key: z.enum(FIELD_KEYS), status: z.enum(STATUSES).optional(), value: z.string().max(2000).optional() })).optional(),
+        fields: z.array(z.object({ key: z.enum(FIELD_KEYS), status: z.enum(STATUSES).optional(), value: z.string().max(2000).optional(), resolvePending: z.enum(['client', 'mine']).optional() })).optional(),
         questions: z.array(z.object({ key: z.enum(FIELD_KEYS), text: z.string().trim().min(1).max(500).optional(), resolved: z.boolean().optional() })).optional(),
       }),
       req.body,
@@ -139,6 +141,22 @@ r.patch(
     for (const e of d.fields || []) {
       const f = b.fields.find((x) => x.key === e.key);
       if (!f) continue;
+      if (e.resolvePending === 'client' && f.pendingClientUpdate) {
+        f.value = f.pendingClientUpdate.value;
+        f.status = f.pendingClientUpdate.status;
+        f.evidence = f.pendingClientUpdate.evidence || [];
+        f.history = f.pendingClientUpdate.history || f.history;
+        f.quote = f.evidence?.[0]?.quote || null;
+        f.start = f.evidence?.[0]?.start;
+        f.end = f.evidence?.[0]?.end;
+        f.edited = false;
+        f.pendingClientUpdate = null;
+        continue;
+      }
+      if (e.resolvePending === 'mine') {
+        f.pendingClientUpdate = null;
+        continue;
+      }
       const nextStatus = e.status ?? f.status;
       const nextValue = (e.value !== undefined ? e.value : f.value).trim();
       if (nextStatus === 'confirmed' && !nextValue) {
@@ -150,6 +168,7 @@ r.patch(
       if (e.status) f.status = e.status;
       if (e.value !== undefined) f.value = nextValue;
       f.edited = f.status !== f.aiStatus || f.value !== f.aiValue;
+      f.pendingClientUpdate = null;
     }
     for (const e of d.questions || []) {
       const qn = b.questions.find((x) => x.key === e.key);
@@ -158,6 +177,98 @@ r.patch(
       if (e.resolved !== undefined) qn.resolved = e.resolved;
     }
     b.counts = countStatuses(b.fields);
+    await b.save();
+    res.json({ brief: serialize(b) });
+  }),
+);
+
+r.post(
+  '/:id/reply',
+  wrap(async (req, res) => {
+    const settings = await getSettings();
+    const maxMessages = settings.maxMessages || 20;
+    const d = parse(
+      z.object({
+        replyText: z.string().trim().min(1, 'Paste the client reply first.').max(settings.maxChars, `Keep the reply under ${settings.maxChars} characters.`),
+      }),
+      req.body,
+    );
+
+    const b = await findOwn(req);
+    const prev = normaliseBrief(b);
+    const appended = appendReplyMessages(prev.messages, d.replyText);
+    if (appended.duplicate) {
+      throw new AppError(400, 'DUPLICATE_REPLY', 'This reply has already been added.');
+    }
+    if (appended.messages.length > maxMessages) {
+      throw new AppError(400, 'VALIDATION', `Threads can have at most ${maxMessages} messages.`);
+    }
+    const totalChars = appended.messages.reduce((n, m) => n + m.text.length, 0);
+    if (totalChars > settings.maxChars) {
+      throw new AppError(400, 'VALIDATION', `Total thread text must stay under ${settings.maxChars.toLocaleString()} characters.`);
+    }
+
+    const user = req.user;
+    const ipHash = hashIp(clientIp(req));
+    const useIpHourly = !!user.isDemo;
+    const since = useIpHourly ? new Date(Date.now() - 3600_000) : new Date(new Date().setHours(0, 0, 0, 0));
+    const limit = useIpHourly ? settings.guestAnalysesPerHour : settings.userAnalysesPerDay;
+    const used = await AnalysisLog.countDocuments(
+      useIpHourly ? { ipHash, result: 'ok', createdAt: { $gte: since } } : { userId: user._id, result: 'ok', createdAt: { $gte: since } },
+    );
+    if (used >= limit) {
+      await AnalysisLog.create({ userId: user._id, ipHash, result: 'blocked', errorCode: 'RATE_LIMITED', inputLength: d.replyText.length, model: MODEL });
+      throw new AppError(429, 'RATE_LIMITED', useIpHourly ? `You can analyze up to ${limit} requests per hour from this network.` : "You have used today's analyses.");
+    }
+
+    const started = Date.now();
+    const requestText = appended.messages.map((m) => m.text).join('\n\n');
+    let result;
+    try {
+      result = await analyzeText({ text: requestText, messages: appended.messages, openQuestions: prev.questions });
+    } catch (e) {
+      await AnalysisLog.create({ userId: user._id, ipHash, result: 'error', errorCode: e.code || 'INTERNAL', latencyMs: Date.now() - started, inputLength: d.replyText.length, model: MODEL });
+      throw e;
+    }
+
+    const merged = mergeReply(prev, result, appended.addedIds);
+    b.lastSnapshot = {
+      messages: prev.messages,
+      requestText: b.requestText,
+      fields: prev.fields,
+      questions: prev.questions,
+      answeredQuestions: prev.answeredQuestions,
+      vagueSpansByMsg: prev.vagueSpansByMsg,
+      counts: prev.counts,
+    };
+    b.messages = merged.messages;
+    b.requestText = requestText;
+    b.fields = merged.fields;
+    b.questions = merged.questions;
+    b.answeredQuestions = merged.answeredQuestions;
+    b.vagueSpansByMsg = merged.vagueSpansByMsg;
+    b.counts = merged.counts;
+    await b.save();
+
+    await AnalysisLog.create({ userId: user._id, ipHash, result: 'ok', latencyMs: Date.now() - started, inputLength: d.replyText.length, model: MODEL, saved: true });
+    res.json({ brief: serialize(b), summary: merged.summary });
+  }),
+);
+
+r.post(
+  '/:id/undo',
+  wrap(async (req, res) => {
+    const b = await findOwn(req);
+    if (!b.lastSnapshot) throw new AppError(400, 'NO_SNAPSHOT', 'Nothing to undo.');
+    const snap = b.lastSnapshot;
+    b.messages = snap.messages;
+    b.requestText = snap.requestText;
+    b.fields = snap.fields;
+    b.questions = snap.questions;
+    b.answeredQuestions = snap.answeredQuestions || [];
+    b.vagueSpansByMsg = snap.vagueSpansByMsg || {};
+    b.counts = snap.counts || countStatuses(snap.fields || []);
+    b.lastSnapshot = null;
     await b.save();
     res.json({ brief: serialize(b) });
   }),

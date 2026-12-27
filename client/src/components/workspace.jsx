@@ -212,7 +212,7 @@ export function AnalysisOverview({ fields }) {
 }
 
 /* ---------- brief fields ---------- */
-export function BriefFieldCard({ field, messages = [], pulse, active, onSelectQuote, onChange }) {
+export function BriefFieldCard({ field, messages = [], pulse, active, highlighted, onSelectQuote, onChange, onResolvePending }) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState({ value: field.value, status: field.status });
   const [fieldError, setFieldError] = useState('');
@@ -225,6 +225,7 @@ export function BriefFieldCard({ field, messages = [], pulse, active, onSelectQu
   const addedByUser = !!field.value && evs.length === 0;
   const msgMap = useMemo(() => Object.fromEntries(messages.map((m) => [m.id, m])), [messages]);
   const hasHistory = Array.isArray(field.history) && field.history.length > 0;
+  const pending = field.pendingClientUpdate;
 
   const saveEdit = () => {
     const trimmed = draft.value.trim();
@@ -240,7 +241,7 @@ export function BriefFieldCard({ field, messages = [], pulse, active, onSelectQu
   };
 
   return (
-    <div id={`field-${field.key}`} className={cx('card scroll-mt-24 p-4 transition-colors duration-150', pulse && 'animate-pulseField border-brand', active && !pulse && 'border-indigo-300')}>
+    <div id={`field-${field.key}`} className={cx('card scroll-mt-24 p-4 transition-colors duration-150', (pulse || highlighted) && 'animate-pulseField border-brand', active && !pulse && !highlighted && 'border-indigo-300')}>
       <div className="flex items-start justify-between gap-3">
         <div className="flex min-w-0 flex-wrap items-center gap-2">
           <h3 className="text-sm font-semibold">{FIELD_LABELS[field.key]}</h3>
@@ -302,6 +303,18 @@ export function BriefFieldCard({ field, messages = [], pulse, active, onSelectQu
             );
           })}
           {field.vagueTerms?.map((t) => <span key={t} className="rounded-full border border-amber-200 bg-warn-tint px-2 py-0.5 text-[11px] font-medium text-warn-ink">vague: {t}</span>)}
+        </div>
+      )}
+
+      {pending && !editing && (
+        <div className="mt-3 rounded-lg border border-amber-200 bg-warn-tint/60 p-3 text-xs">
+          <p className="font-semibold text-warn-ink">New client reply for your edited field:</p>
+          <p className="mt-1 text-slate-700">{pending.value}</p>
+          {pending.evidence?.[0]?.quote && <p className="mt-1 font-mono text-[11px] text-muted">“{pending.evidence[0].quote}”</p>}
+          <div className="mt-2.5 flex flex-wrap gap-2">
+            <Button size="sm" onClick={() => onResolvePending?.('client')}>Use client's answer</Button>
+            <Button size="sm" variant="secondary" onClick={() => onResolvePending?.('mine')}>Keep mine</Button>
+          </div>
         </div>
       )}
     </div>
@@ -378,6 +391,62 @@ export function QuestionsPanel({ questions, fields, onChange }) {
       {questions.length === 0 ? <p className="py-4 text-center text-sm text-muted">Nothing is open - every field is confirmed. No questions needed.</p> : (
         <ol className="space-y-3">{questions.map((q, i) => <QuestionCard key={q.key} q={q} rank={i + 1} field={fields.find((f) => f.key === q.key)} onChange={(p) => onChange(q.key, p)} />)}</ol>
       )}
+    </Card>
+  );
+}
+
+export function AnsweredQuestionsPanel({ items = [] }) {
+  if (!items.length) return null;
+  return (
+    <Card title="Answered" subtitle="Questions settled by the client's reply.">
+      <ul className="divide-y divide-line">
+        {items.map((it) => (
+          <li key={it.key} className="py-2.5 first:pt-0 last:pb-0">
+            <div className="flex items-center gap-2">
+              <CheckCircle2 className="h-4 w-4 shrink-0 text-ok" />
+              <span className="text-xs font-semibold text-ink">{FIELD_LABELS[it.key] || it.key}</span>
+            </div>
+            <p className="mt-1 pl-6 text-xs text-muted">{it.text}</p>
+            <p className="mt-1 pl-6 font-mono text-xs text-slate-700">Answer: “{it.answer}”</p>
+          </li>
+        ))}
+      </ul>
+    </Card>
+  );
+}
+
+export function ReplyPanel({ value, onChange, onSubmit, onUndo, canUndo, loading, undoing, error, maxChars = DEFAULT_MAX_CHARS, currentChars = 0, messageCount = 1, maxMessages = 20 }) {
+  const overChars = currentChars + value.trim().length > maxChars;
+  const overMsgs = messageCount + 1 > maxMessages;
+  const limitMsg = overMsgs
+    ? `This thread already has ${maxMessages} messages.`
+    : overChars
+      ? `Adding this reply would exceed the ${maxChars.toLocaleString()}-character limit.`
+      : '';
+
+  return (
+    <Card title="Got a reply? Paste the client's answers here" subtitle="Paste numbered answers or a follow-up email. Only new or changed fields will update.">
+      <textarea
+        rows={4}
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        disabled={loading}
+        aria-label="Client reply"
+        placeholder={'Example:\n1. 15 March 2027\n2. Razorpay\n3. We will send all photos'}
+        className="w-full resize-y rounded-lg border border-line bg-white p-3 font-mono text-[13px] leading-6 placeholder:text-faint focus:border-brand focus:outline-none focus:ring-2 focus:ring-brand-ring disabled:bg-soft"
+      />
+      {(limitMsg || error) && (
+        <p role="alert" className="mt-2 text-[13px] text-bad">{limitMsg || error}</p>
+      )}
+      <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <Button icon={Sparkles} onClick={onSubmit} loading={loading} disabled={!value.trim() || !!limitMsg}>Update brief</Button>
+          {canUndo && (
+            <Button variant="secondary" icon={Undo2} onClick={onUndo} loading={undoing} disabled={loading}>Undo last reply</Button>
+          )}
+        </div>
+        <span className="text-xs text-faint">{(currentChars + value.length).toLocaleString()} / {maxChars.toLocaleString()} chars</span>
+      </div>
     </Card>
   );
 }

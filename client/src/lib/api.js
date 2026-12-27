@@ -31,11 +31,14 @@ export const api = {
 
   samples: () => d(http.get('/samples')),
   analyze: (b, signal) => d(http.post('/analyze', b, { signal, timeout: 60000 })),
+  replyGuest: (b, signal) => d(http.post('/analyze/reply', b, { signal, timeout: 60000 })),
 
   stats: () => d(http.get('/briefs/stats')),
   briefs: (params) => d(http.get('/briefs', { params })),
   brief: (id) => d(http.get(`/briefs/${id}`)),
   patchBrief: (id, b) => d(http.patch(`/briefs/${id}`, b)),
+  replyBrief: (id, b, signal) => d(http.post(`/briefs/${id}/reply`, b, { signal, timeout: 60000 })),
+  undoReply: (id) => d(http.post(`/briefs/${id}/undo`)),
   duplicateBrief: (id) => d(http.post(`/briefs/${id}/duplicate`)),
   deleteBrief: (id) => http.delete(`/briefs/${id}`),
   deleteAllBriefs: () => http.delete('/briefs'),

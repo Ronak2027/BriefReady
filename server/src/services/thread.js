@@ -85,7 +85,11 @@ export function parseClearDate(raw) {
 }
 
 function cleanSender(raw = '') {
-  const s = raw.replace(/<[^>]+>/g, '').replace(/["']/g, '').trim();
+  const s = raw
+    .replace(/<[^>]+>/g, '')
+    .replace(/["']/g, '')
+    .replace(/^[\s,;:\-]+|[\s,;:\-]+$/g, '')
+    .trim();
   return s || 'Client';
 }
 
@@ -138,9 +142,10 @@ function parseWhatsApp(text) {
 
 function parseHeaderBlocks(text) {
   const lines = text.split(/\r?\n/);
+  const sepRe = /^\s*-{2,}\s*(?:Original Message|Forwarded message)\s*-{2,}\s*$/i;
   const starts = [];
   for (let i = 0; i < lines.length; i++) {
-    if (/^\s*-{2,}\s*Original Message\s*-{2,}\s*$/i.test(lines[i])) {
+    if (sepRe.test(lines[i])) {
       starts.push({ idx: i, hasSep: true });
     } else if (/^\s*From:\s*\S+/i.test(lines[i])) {
       const prevSep = starts.length && starts[starts.length - 1].hasSep && i - starts[starts.length - 1].idx <= 2;
@@ -160,7 +165,7 @@ function parseHeaderBlocks(text) {
     const start = starts[s].idx;
     const end = s + 1 < starts.length ? starts[s + 1].idx : lines.length;
     let i = start;
-    if (/^\s*-{2,}\s*Original Message\s*-{2,}\s*$/i.test(lines[i])) i++;
+    if (sepRe.test(lines[i])) i++;
 
     let sender = 'Client';
     let sentAt = null;

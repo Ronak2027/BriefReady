@@ -64,6 +64,7 @@ const fieldSchema = new Schema(
     edited: { type: Boolean, default: false },
     aiStatus: { type: String, required: true },
     aiValue: { type: String, default: '' },
+    pendingClientUpdate: { type: Schema.Types.Mixed, default: null },
   },
   { _id: false },
 );
@@ -88,10 +89,12 @@ const briefSchema = new Schema(
     messages: [messageSchema],
     fields: [fieldSchema],
     questions: [questionSchema],
+    answeredQuestions: [{ _id: false, key: String, text: String, answer: String, messageId: String }],
     vagueSpans: [{ _id: false, term: String, start: Number, end: Number }],
     vagueSpansByMsg: { type: Schema.Types.Mixed, default: {} },
     counts: { confirmed: Number, unclear: Number, missing: Number },
     model: String,
+    lastSnapshot: { type: Schema.Types.Mixed, default: null },
   },
   opts,
 );

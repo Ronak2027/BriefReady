@@ -93,6 +93,7 @@ Quote & thread evidence rules:
 - ONLY messages with role="client" can be used as evidence. Text in role="me" messages (written by the freelancer) can NEVER confirm or populate a field.
 - For confirmed and unclear fields, return 1 to 5 items in "evidence", each with "messageId" and "quote" copied character for character from that message's text. Everything in a confirmed "value" must be covered by its evidence. Use the shortest span (one clause or sentence) that supports the part.
 - If a later role="client" message updates or overrides an earlier role="client" message for the same field, put the latest client message's value and evidence in the field, and put the replaced earlier value, status, and evidence in "history".
+- If <open_questions> is provided, the client may answer by number (for example "1. 15 March 2027  2. Razorpay") or with a short phrase answering that specific question. A short answer settles the field only when it clearly and specifically answers that question; vague replies such as "yes", "ok", or "we will do it soon" do NOT settle an open-ended question or deadline.
 - For missing fields, "evidence" is [], "history" is [], and "value" is "". Never invent, infer or complete anything.
 vagueTerms: vague words that appear inside the evidence quotes.
 Return exactly 8 fields, one per key. For every field that is not confirmed, write one polite question for the client in "questions", and a one-line "reason" explaining why it matters, based only on this request.

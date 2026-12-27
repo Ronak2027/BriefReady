@@ -1,6 +1,7 @@
 import { AppSetting, LexiconTerm } from '../models/index.js';
-import { DEFAULT_SETTINGS, FEATURE_CATEGORIES, FIELD_KEYS } from '../config/index.js';
+import { DEFAULT_SETTINGS, FEATURE_CATEGORIES, FIELD_KEYS, FIELD_LABELS } from '../config/index.js';
 import { normalizeWithMap, normalizeQuote } from '../utils/index.js';
+import { parseThread } from './thread.js';
 
 /* ---------- cached settings + lexicon (60s, cleared on admin edits) ---------- */
 let settingsCache = null;
@@ -175,6 +176,42 @@ const maxMessageOrder = (evList, msgMap) =>
 
 const DEADLINE_CUE_RE = /\b(launch|deadline|deliver|delivery|live|make\s+it|move\s+it|go\s+live)\b/i;
 
+const DATE_MONTHS = {
+  jan: 1, january: 1, feb: 2, february: 2, mar: 3, march: 3, apr: 4, april: 4,
+  may: 5, jun: 6, june: 6, jul: 7, july: 7, aug: 8, august: 8,
+  sep: 9, sept: 9, september: 9, oct: 10, october: 10, nov: 11, november: 11, dec: 12, december: 12,
+};
+
+function calendarDateKey(dateStr = '') {
+  const s = dateStr.trim();
+  let m = s.match(/\b((?:19|20)\d{2})[-/](\d{1,2})[-/](\d{1,2})\b/);
+  if (m) return `${Number(m[1])}-${Number(m[2])}-${Number(m[3])}`;
+  m = s.match(/\b(\d{1,2})[./-](\d{1,2})[./-](\d{2,4})\b/);
+  if (m) {
+    let y = Number(m[3]);
+    if (y < 100) y += 2000;
+    return `${y}-${Number(m[2])}-${Number(m[1])}`;
+  }
+  m = s.match(new RegExp(`\\b(\\d{1,2})(?:st|nd|rd|th)?\\s+(?:of\\s+)?(${MONTHS})(?:,?\\s+(\\d{2,4}))?\\b`, 'i'));
+  if (m) {
+    let y = m[3] ? Number(m[3]) : 0;
+    if (y > 0 && y < 100) y += 2000;
+    return `${y}-${DATE_MONTHS[m[2].toLowerCase()]}-${Number(m[1])}`;
+  }
+  m = s.match(new RegExp(`\\b(${MONTHS})\\s+(\\d{1,2})(?:st|nd|rd|th)?(?:,?\\s+(\\d{2,4}))?\\b`, 'i'));
+  if (m) {
+    let y = m[3] ? Number(m[3]) : 0;
+    if (y > 0 && y < 100) y += 2000;
+    return `${y}-${DATE_MONTHS[m[1].toLowerCase()]}-${Number(m[2])}`;
+  }
+  return s.toLowerCase();
+}
+
+function datesEqual(a, b) {
+  if (!a || !b) return false;
+  return calendarDateKey(a) === calendarDateKey(b);
+}
+
 function findConflictingDeadlineDate(messages, usedOrder, currentValue, currentQuote) {
   const curDate = extractCalendarDate(`${currentValue || ''} ${currentQuote || ''}`);
   for (const m of messages) {
@@ -183,7 +220,7 @@ function findConflictingDeadlineDate(messages, usedOrder, currentValue, currentQ
     for (const s of sentences) {
       if (!DEADLINE_CUE_RE.test(s)) continue;
       const d = extractCalendarDate(s);
-      if (d && (!curDate || d.toLowerCase() !== curDate.toLowerCase())) {
+      if (d && (!curDate || !datesEqual(curDate, d))) {
         return { oldDate: curDate || currentValue || currentQuote, newDate: d };
       }
     }
@@ -215,16 +252,17 @@ export function verifyThreadFields(messages, modelFields, vagueSpansByMsg = {}) 
       history.push({ value: h.value, status: hRuled.status, evidence: hEv });
     }
 
-    // 3a: If main evidence itself spans multiple client messages with different orders, keep newest as main & move older to history
-    if (evidence.length > 1) {
+    // 3a: For deadline only, if main evidence spans multiple client messages, keep newest as main & move older to history.
+    // For other fields, keep evidence from multiple messages together unless replaced in history.
+    if (key === 'deadline' && evidence.length > 1) {
       const orders = new Set(evidence.map((e) => msgMap.get(e.messageId)?.order ?? 0));
       if (orders.size > 1) {
         const newestOrder = Math.max(...orders);
         const newestEv = evidence.filter((e) => msgMap.get(e.messageId)?.order === newestOrder);
         const olderEv = evidence.filter((e) => msgMap.get(e.messageId)?.order !== newestOrder);
         if (olderEv.length) {
-          const olderVal = (key === 'deadline' && extractCalendarDate(olderEv[0].quote)) || olderEv[0].quote;
-          const newerVal = (key === 'deadline' && extractCalendarDate(newestEv[0].quote)) || value;
+          const olderVal = extractCalendarDate(olderEv[0].quote) || olderEv[0].quote;
+          const newerVal = extractCalendarDate(newestEv[0].quote) || value;
           history.push({ value: olderVal, status, evidence: olderEv });
           evidence = newestEv;
           value = newerVal;
@@ -232,7 +270,7 @@ export function verifyThreadFields(messages, modelFields, vagueSpansByMsg = {}) 
       }
     }
 
-    // Enforce latest client message wins in code against history
+    // Enforce latest client message wins in code against history, and strip any history quotes from current evidence
     if (history.length > 0 && evidence.length > 0) {
       history.sort((a, b) => maxMessageOrder(b.evidence, msgMap) - maxMessageOrder(a.evidence, msgMap));
       const topHistOrder = maxMessageOrder(history[0].evidence, msgMap);
@@ -246,6 +284,8 @@ export function verifyThreadFields(messages, modelFields, vagueSpansByMsg = {}) 
         value = latest.value;
         status = latest.status;
       }
+      const histSpans = new Set(history.flatMap((h) => h.evidence.map((e) => `${e.messageId}:${e.start}:${e.end}`)));
+      evidence = evidence.filter((e) => !histSpans.has(`${e.messageId}:${e.start}:${e.end}`));
     }
 
     if (!evidence.length) {
@@ -326,7 +366,157 @@ export function normaliseBrief(brief, lexicon = null) {
     vagueSpansByMsg = Object.fromEntries(messages.map((m) => [m.id, scanVague(m.text || '', lexicon)]));
   }
 
-  return { ...o, messages, fields, vagueSpansByMsg: vagueSpansByMsg || {}, counts: countStatuses(fields) };
+  return {
+    ...o,
+    messages,
+    fields,
+    answeredQuestions: Array.isArray(o.answeredQuestions) ? o.answeredQuestions : [],
+    vagueSpansByMsg: vagueSpansByMsg || {},
+    counts: countStatuses(fields),
+  };
+}
+
+export function appendReplyMessages(existingMessages = [], replyText = '') {
+  const norm = (s) => String(s || '').replace(/\s+/g, ' ').trim().toLowerCase();
+  const existingSet = new Set(existingMessages.map((m) => norm(m.text)));
+  const parsed = parseThread(replyText);
+  const candidates =
+    parsed.length > 1
+      ? parsed
+      : [{ sender: 'Client', role: 'client', sentAt: null, kind: 'reply', text: String(replyText || '').trim() }];
+
+  const fresh = candidates.filter((m) => m.text && !existingSet.has(norm(m.text)));
+  if (fresh.length === 0) {
+    return { duplicate: true, messages: existingMessages, addedIds: [] };
+  }
+
+  const base = existingMessages.length;
+  const added = fresh.map((m, i) => ({
+    id: `m${base + i + 1}`,
+    order: base + i,
+    sender: m.sender || 'Client',
+    role: m.role || 'client',
+    sentAt: m.sentAt ?? null,
+    kind: 'reply',
+    text: m.text,
+  }));
+
+  return {
+    duplicate: false,
+    messages: [...existingMessages, ...added],
+    addedIds: added.map((m) => m.id),
+  };
+}
+
+export function mergeReply(previousBrief, newResult, addedIds = []) {
+  const addedSet = new Set(addedIds);
+  const prevFields = previousBrief.fields || [];
+  const nextFields = newResult.fields || [];
+
+  let settled = 0;
+  let changed = 0;
+  const changedKeys = [];
+
+  const fields = FIELD_KEYS.map((key) => {
+    const prev = prevFields.find((f) => f.key === key) || {
+      key, status: 'missing', value: '', quote: null, evidence: [], history: [], vagueTerms: [], demoted: false, edited: false, aiStatus: 'missing', aiValue: '',
+    };
+    const next = nextFields.find((f) => f.key === key);
+    const touchedByReply =
+      next &&
+      next.status !== 'missing' &&
+      (next.evidence || []).some((ev) => (addedSet.size ? addedSet.has(ev.messageId) : true));
+
+    if (!touchedByReply) {
+      return prev;
+    }
+
+    if (prev.edited) {
+      return {
+        ...prev,
+        pendingClientUpdate: {
+          value: next.value,
+          status: next.status,
+          evidence: next.evidence || [],
+          history: next.history || [],
+        },
+      };
+    }
+
+    let history = Array.isArray(next.history) ? [...next.history] : [];
+    if (prev.status !== 'missing' && prev.value?.trim() && prev.value !== next.value && (prev.evidence || []).length > 0) {
+      const alreadyInHist = history.some((h) => h.value === prev.value);
+      if (!alreadyInHist) {
+        history.push({ value: prev.value, status: prev.status, evidence: prev.evidence });
+      }
+    }
+    const histSpans = new Set(history.flatMap((h) => (h.evidence || []).map((e) => `${e.messageId}:${e.start}:${e.end}`)));
+    const evidence = (next.evidence || []).filter((e) => !histSpans.has(`${e.messageId}:${e.start}:${e.end}`));
+
+    if (prev.status !== 'confirmed' && next.status === 'confirmed') {
+      settled++;
+      changedKeys.push(key);
+    } else if (prev.value !== next.value || prev.status !== next.status) {
+      changed++;
+      changedKeys.push(key);
+    }
+
+    return {
+      ...next,
+      evidence,
+      history,
+      quote: evidence[0]?.quote || next.quote || null,
+      start: evidence[0]?.start ?? next.start,
+      end: evidence[0]?.end ?? next.end,
+      pendingClientUpdate: null,
+    };
+  });
+
+  const prevOpen = previousBrief.questions || [];
+  const prevAnswered = Array.isArray(previousBrief.answeredQuestions) ? [...previousBrief.answeredQuestions] : [];
+  const answeredKeys = new Set(prevAnswered.map((a) => a.key));
+  const openMap = new Map(prevOpen.map((q) => [q.key, q]));
+
+  for (const q of prevOpen) {
+    const mf = fields.find((f) => f.key === q.key);
+    if (mf?.status === 'confirmed' && !answeredKeys.has(q.key)) {
+      prevAnswered.push({
+        key: q.key,
+        text: q.text,
+        answer: mf.evidence?.[0]?.quote || mf.value,
+        messageId: mf.evidence?.[0]?.messageId || null,
+      });
+      answeredKeys.add(q.key);
+      openMap.delete(q.key);
+    }
+  }
+
+  const ranked = rankQuestions(fields, newResult.questions || [], DEFAULT_SETTINGS, FIELD_LABELS);
+  const questions = ranked.map((rq) => {
+    const existing = openMap.get(rq.key);
+    if (existing) {
+      return { ...rq, text: existing.text, resolved: !!existing.resolved };
+    }
+    return rq;
+  });
+
+  const counts = countStatuses(fields);
+  return {
+    messages: newResult.messages || previousBrief.messages || [],
+    fields,
+    questions,
+    answeredQuestions: prevAnswered,
+    vagueSpansByMsg: newResult.vagueSpansByMsg || previousBrief.vagueSpansByMsg || {},
+    counts,
+    model: newResult.model || previousBrief.model,
+    summary: {
+      settled,
+      changed,
+      openQuestions: questions.length,
+      allConfirmed: fields.every((f) => f.status === 'confirmed'),
+      changedKeys,
+    },
+  };
 }
 
 /* ---------- risk ranking ---------- */

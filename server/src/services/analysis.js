@@ -35,7 +35,11 @@ export async function analyzeText(input) {
   const msgXml = messages
     .map((m) => `<message id="${escAttr(m.id)}" sender="${escAttr(m.sender)}" role="${escAttr(m.role)}">\n${escapePromptTags(m.text)}\n</message>`)
     .join('\n');
-  const contents = `Known vague terms: ${terms || '(none)'}\n\n<client_request>\n${msgXml}\n</client_request>`;
+  const openQuestions = typeof input === 'object' && Array.isArray(input.openQuestions) ? input.openQuestions : [];
+  const qXml = openQuestions.length
+    ? `\n\n<open_questions>\n${openQuestions.map((q, i) => `${i + 1}. [key=${escAttr(q.key)}] ${escapePromptTags(q.text)}`).join('\n')}\n</open_questions>`
+    : '';
+  const contents = `Known vague terms: ${terms || '(none)'}${qXml}\n\n<client_request>\n${msgXml}\n</client_request>`;
 
   const model = await generateBrief(contents);
   const unescapedFields = model.fields.map((f) => ({

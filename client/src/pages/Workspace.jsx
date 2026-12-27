@@ -5,7 +5,7 @@ import { ArrowLeft, Check, Copy, Download, FileText, MoreHorizontal, Pencil, Sav
 import { api, errMsg, isCancel } from '../lib/api';
 import { useAuth } from '../context/Auth';
 import { Button, BriefStatusBadge, ConfirmDialog, ErrorState, Logo, Menu, Modal } from '../components/ui';
-import { AnalysisOverview, BriefFieldCard, CompletenessChecklist, DEFAULT_MAX_CHARS, InputPanel, LoadingResult, QuestionsPanel, RequestViewer, ThreadReviewPanel } from '../components/workspace';
+import { AnalysisOverview, AnsweredQuestionsPanel, BriefFieldCard, CompletenessChecklist, DEFAULT_MAX_CHARS, InputPanel, LoadingResult, QuestionsPanel, ReplyPanel, RequestViewer, ThreadReviewPanel } from '../components/workspace';
 import { briefToText, copyText, cx, countsOf, download, FIELD_KEYS, GUEST_STORAGE_KEY, parseGuestState } from '../lib/utils';
 import { parseThread } from '../lib/thread';
 
@@ -106,11 +106,17 @@ function WorkspaceInner({ guest = false }) {
   const [save, setSave] = useState(true);
   const [samples, setSamples] = useState([]);
   const [maxChars, setMaxChars] = useState(DEFAULT_MAX_CHARS);
+  const [maxMessages, setMaxMessages] = useState(20);
   const [reviewMessages, setReviewMessages] = useState([]);
   const [phase, setPhase] = useState(savedGuest?.phase || 'input'); // input | review | loading | result | empty | error
   const [loadError, setLoadError] = useState('');
   const [inputError, setInputError] = useState('');
   const [data, setData] = useState(savedGuest?.data || null);
+  const [replyDraft, setReplyDraft] = useState(savedGuest?.replyDraft || '');
+  const [replySummary, setReplySummary] = useState(savedGuest?.replySummary || null);
+  const [replyLoading, setReplyLoading] = useState(false);
+  const [undoing, setUndoing] = useState(false);
+  const [replyError, setReplyError] = useState('');
   const [activeKey, setActiveKey] = useState(null);
   const [pulseKey, setPulseKey] = useState(null);
   const [dirty, setDirty] = useState(savedGuest?.dirty || false);
@@ -128,13 +134,14 @@ function WorkspaceInner({ guest = false }) {
 
   useEffect(() => {
     if (!guest || phase === 'loading') return;
-    writeGuestState({ text, data, phase, limitNote, dirty });
-  }, [guest, text, data, phase, limitNote, dirty]);
+    writeGuestState({ text, data, phase, limitNote, dirty, replyDraft, replySummary });
+  }, [guest, text, data, phase, limitNote, dirty, replyDraft, replySummary]);
 
   useEffect(() => {
     api.samples().then((d) => {
       setSamples(d.items || []);
       if (d.limits?.maxChars) setMaxChars(d.limits.maxChars);
+      if (d.limits?.maxMessages) setMaxMessages(d.limits.maxMessages);
     }).catch(() => {});
   }, []);
 
@@ -274,7 +281,114 @@ function WorkspaceInner({ guest = false }) {
   };
   const exportMd = () => { download(`${(data.title || 'brief').replace(/[^\w-]+/g, '-').slice(0, 50)}.md`, briefToText(data.title, data.fields, data.questions, data.messages)); toast.success('Brief downloaded'); };
   const copyBrief = async () => { (await copyText(briefToText(data.title, data.fields, data.questions, data.messages))) ? toast.success('Brief copied to clipboard') : toast.error('Could not copy'); };
-  const reset = () => { if (guest) { clearGuestState(); setData(null); setReviewMessages([]); setPhase('input'); setDirty(false); setInputError(''); } else nav('/workspace/new'); };
+  const reset = () => { if (guest) { clearGuestState(); setData(null); setReviewMessages([]); setReplyDraft(''); setReplySummary(null); setReplyError(''); setPhase('input'); setDirty(false); setInputError(''); } else nav('/workspace/new'); };
+
+  const submitReply = async () => {
+    if (replyLoading || !replyDraft.trim() || !data) return;
+    setReplyError('');
+    setReplyLoading(true);
+    try {
+      if (signedIn && data.id) {
+        const r = await api.replyBrief(data.id, { replyText: replyDraft });
+        setData(r.brief);
+        setText(r.brief.requestText);
+        setReplySummary(r.summary);
+        setReplyDraft('');
+        setDirty(false);
+        toast.success('Brief updated from reply');
+      } else {
+        const r = await api.replyGuest({
+          replyText: replyDraft,
+          brief: {
+            messages: data.messages || [{ id: 'm1', sender: 'Client', role: 'client', text: data.requestText }],
+            fields: data.fields,
+            questions: data.questions,
+            answeredQuestions: data.answeredQuestions || [],
+          },
+        });
+        const snap = {
+          messages: data.messages,
+          requestText: data.requestText,
+          fields: data.fields,
+          questions: data.questions,
+          answeredQuestions: data.answeredQuestions || [],
+          vagueSpansByMsg: data.vagueSpansByMsg || {},
+        };
+        setData((cur) => ({
+          ...cur,
+          ...r.result,
+          lastSnapshot: snap,
+        }));
+        setText(r.result.requestText);
+        setLimitNote(guest ? r.remaining : null);
+        setReplySummary(r.summary);
+        setReplyDraft('');
+        toast.success('Brief updated from reply');
+      }
+    } catch (e) {
+      setReplyError(errMsg(e));
+      toast.error(errMsg(e));
+    } finally {
+      setReplyLoading(false);
+    }
+  };
+
+  const undoLastReply = async () => {
+    if (!data || undoing) return;
+    setUndoing(true);
+    try {
+      if (signedIn && data.id) {
+        const r = await api.undoReply(data.id);
+        setData(r.brief);
+        setText(r.brief.requestText);
+        setReplySummary(null);
+        toast.success('Last reply undone');
+      } else if (data.lastSnapshot) {
+        const snap = data.lastSnapshot;
+        setData((cur) => ({ ...cur, ...snap, lastSnapshot: null }));
+        setText(snap.requestText);
+        setReplySummary(null);
+        toast.success('Last reply undone');
+      }
+    } catch (e) {
+      toast.error(errMsg(e, 'Could not undo.'));
+    } finally {
+      setUndoing(false);
+    }
+  };
+
+  const resolvePending = async (key, choice) => {
+    if (signedIn && data?.id) {
+      try {
+        const r = await api.patchBrief(data.id, { fields: [{ key, resolvePending: choice }] });
+        setData(r.brief);
+        toast.success(choice === 'client' ? 'Updated to client answer' : 'Kept your edit');
+      } catch (e) {
+        toast.error(errMsg(e));
+      }
+      return;
+    }
+    setData((cur) => ({
+      ...cur,
+      fields: cur.fields.map((f) => {
+        if (f.key !== key || !f.pendingClientUpdate) return f;
+        if (choice === 'mine') return { ...f, pendingClientUpdate: null };
+        const p = f.pendingClientUpdate;
+        return {
+          ...f,
+          value: p.value,
+          status: p.status,
+          evidence: p.evidence || [],
+          history: p.history || f.history,
+          quote: p.evidence?.[0]?.quote || null,
+          start: p.evidence?.[0]?.start,
+          end: p.evidence?.[0]?.end,
+          edited: false,
+          pendingClientUpdate: null,
+        };
+      }),
+    }));
+  };
 
   const hasResult = phase === 'result' && data;
   const busyLoad = phase === 'loading' && !!id && id !== 'new' && !data;
@@ -358,6 +472,16 @@ function WorkspaceInner({ guest = false }) {
             </div>
           )}
 
+          {replySummary && (
+            <div role="status" className="rounded-lg border border-emerald-200 bg-ok-tint px-4 py-3 text-[13px] font-medium text-ok-ink">
+              {replySummary.allConfirmed
+                ? 'All fields are Confirmed — this brief is ready!'
+                : replySummary.settled === 0 && replySummary.changed === 0
+                  ? `The reply did not settle any new fields. ${replySummary.openQuestions} ${replySummary.openQuestions === 1 ? 'question' : 'questions'} still open.`
+                  : `${replySummary.settled} ${replySummary.settled === 1 ? 'field' : 'fields'} settled, ${replySummary.changed} changed, ${replySummary.openQuestions} ${replySummary.openQuestions === 1 ? 'question' : 'questions'} still open.`}
+            </div>
+          )}
+
           <div className="grid items-start gap-5 lg:grid-cols-[38%_minmax(0,1fr)]">
             <div className="space-y-5 lg:sticky lg:top-24">
               <RequestViewer text={data.requestText} messages={data.messages} fields={data.fields} vagueSpans={data.vagueSpans || []} vagueSpansByMsg={data.vagueSpansByMsg || {}} activeKey={activeKey} onSelect={select} createdAt={data.createdAt} />
@@ -368,12 +492,27 @@ function WorkspaceInner({ guest = false }) {
                 <header className="border-b border-line px-5 py-4"><h2 className="text-[15px] font-semibold">Generated Project Brief</h2><p className="mt-0.5 text-xs text-muted">Review and refine the information extracted from the request.</p></header>
                 <div className="space-y-3 p-4">
                   {FIELD_KEYS.map((k) => data.fields.find((f) => f.key === k)).filter(Boolean).map((f) => (
-                    <BriefFieldCard key={f.key} field={f} messages={data.messages || []} active={activeKey === f.key} pulse={pulseKey === f.key} onSelectQuote={(msgId) => selectQuote(f.key, msgId)} onChange={(p) => patchField(f.key, p)} />
+                    <BriefFieldCard key={f.key} field={f} messages={data.messages || []} active={activeKey === f.key} pulse={pulseKey === f.key} highlighted={replySummary?.changedKeys?.includes(f.key)} onSelectQuote={(msgId) => selectQuote(f.key, msgId)} onChange={(p) => patchField(f.key, p)} onResolvePending={(c) => resolvePending(f.key, c)} />
                   ))}
                 </div>
               </section>
               <CompletenessChecklist fields={data.fields} />
               <QuestionsPanel questions={data.questions} fields={data.fields} onChange={patchQuestion} />
+              <AnsweredQuestionsPanel items={data.answeredQuestions || []} />
+              <ReplyPanel
+                value={replyDraft}
+                onChange={(v) => { setReplyDraft(v); setReplyError(''); }}
+                onSubmit={submitReply}
+                onUndo={undoLastReply}
+                canUndo={!!data.lastSnapshot}
+                loading={replyLoading}
+                undoing={undoing}
+                error={replyError}
+                maxChars={maxChars}
+                currentChars={(data.messages || []).reduce((n, m) => n + (m.text?.length || 0), 0) || data.requestText?.length || 0}
+                messageCount={(data.messages || []).length || 1}
+                maxMessages={maxMessages}
+              />
             </div>
           </div>
 
