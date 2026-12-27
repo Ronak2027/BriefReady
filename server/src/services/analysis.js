@@ -59,7 +59,8 @@ export async function analyzeText(input) {
     a: c.a ? { ...c.a, quote: unescapePromptTags(c.a.quote) } : c.a,
     b: c.b ? { ...c.b, quote: unescapePromptTags(c.b.quote) } : c.b,
   }));
-  const conflicts = verifyConflicts(messages, unescapedConflicts, rawFields);
+  const existingConflicts = typeof input === 'object' && Array.isArray(input.existingConflicts) ? input.existingConflicts : [];
+  const conflicts = verifyConflicts(messages, unescapedConflicts, rawFields, existingConflicts);
   const applied = applyConflictEffects(rawFields, conflicts, model.questions, settings);
   return {
     messages,

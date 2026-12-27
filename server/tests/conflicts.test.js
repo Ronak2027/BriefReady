@@ -3,8 +3,13 @@ process.env.JWT_SECRET ??= 'test-secret-key';
 process.env.GEMINI_API_KEY ??= 'test-gemini-key';
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import mongoose from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 const { default: app } = await import('../src/app.js');
 const { User, Brief, AppSetting } = await import('../src/models/index.js');
@@ -134,12 +139,16 @@ test('Phase 4 conflict actions (First, Second, Not a conflict, Undo), export, an
   assert.equal(undone.conflicts[0].status, 'open');
   assert.equal(undone.fields.find((f) => f.key === 'pages').status, 'unclear');
 
-  // "First is right" moves rejected second quote to history and restores chosen field
+  // "First is right" moves rejected second quote to history (Rejected by you), clears value, sets Missing, and adds question
   const firstChosen = resolveConflict(undone, 'c1', 'first');
   assert.equal(firstChosen.conflicts[0].status, 'first');
   assert.equal(firstChosen.fields.find((f) => f.key === 'deliverable').status, 'confirmed');
-  assert.equal(firstChosen.fields.find((f) => f.key === 'pages').status, 'unclear'); // no evidence left -> Unclear
-  assert.equal(firstChosen.fields.find((f) => f.key === 'pages').history.length, 1);
+  const pagesAfterFirst = firstChosen.fields.find((f) => f.key === 'pages');
+  assert.equal(pagesAfterFirst.status, 'missing');
+  assert.equal(pagesAfterFirst.value, '');
+  assert.equal(pagesAfterFirst.history.length, 1);
+  assert.equal(pagesAfterFirst.history[0].rejectedByUser, true);
+  assert.ok(firstChosen.questions.some((q) => q.key === 'pages'));
 
   // Export includes Contradictions
   const md = briefToText('Bakery', brief.fields, brief.questions, brief.messages, brief.conflicts);
@@ -228,6 +237,160 @@ test('Phase 4 HTTP endpoints & reply loop settle conflict and undo restores it',
     }).then((r) => r.json());
     assert.equal(resolveRes.brief.conflicts[0].status, 'dismissed');
     assert.equal(resolveRes.brief.counts.confirmed, 2);
+  } finally {
+    srv.close();
+    await mongoose.disconnect();
+    await mem.stop();
+  }
+});
+
+test('Phase 4 review findings 1-9: overlap history, reply negation, dismissed persistence, unique IDs, fieldKeys isolation, overlapping conflicts, shared conflictLogic, and guest decisions', async (t) => {
+  // 8: server and client conflictLogic.js copies are identical
+  const srvLogic = fs.readFileSync(path.resolve(__dirname, '../src/services/conflictLogic.js'), 'utf8').replace(/\r\n/g, '\n');
+  const cliLogic = fs.readFileSync(path.resolve(__dirname, '../../client/src/lib/conflictLogic.js'), 'utf8').replace(/\r\n/g, '\n');
+  assert.equal(cliLogic, srvLogic);
+
+  // 1: Overlapping history quote ("Launch on 15 January 2027" in history vs "15 January 2027" in model conflict) is NOT flagged
+  const msgs1 = [
+    { id: 'm1', order: 0, sender: 'Client', role: 'client', text: 'Launch on 15 January 2027.' },
+    { id: 'm2', order: 1, sender: 'Client', role: 'client', text: 'Actually 30 January 2027.' },
+  ];
+  const fields1 = makeFields({
+    deadline: {
+      status: 'confirmed',
+      value: '30 January 2027',
+      evidence: [{ messageId: 'm2', quote: '30 January 2027', start: 9, end: 24 }],
+      history: [{ value: '15 January 2027', status: 'confirmed', evidence: [{ messageId: 'm1', quote: 'Launch on 15 January 2027', start: 0, end: 25 }] }],
+    },
+  });
+  const c1 = verifyConflicts(
+    msgs1,
+    [{ fieldKeys: ['deadline'], explanation: 'Conflict', a: { messageId: 'm1', quote: '15 January 2027' }, b: { messageId: 'm2', quote: '30 January 2027' }, question: 'Q?' }],
+    fields1,
+  );
+  assert.equal(c1.length, 0);
+
+  // 2: Reply "Please make it a multi-page website, not one page." settles one-page conflict even with full-stop difference
+  const msgs2 = [
+    { id: 'm1', order: 0, sender: 'Client', role: 'client', text: bakeryMsg1 },
+    { id: 'm2', order: 1, sender: 'Client', role: 'client', text: 'Please make it a multi-page website, not one page.' },
+  ];
+  const fields2 = makeFields({
+    deliverable: { status: 'confirmed', value: 'Multi-page bakery website', evidence: [{ messageId: 'm2', quote: 'multi-page website', start: 17, end: 35 }] },
+    pages: { status: 'confirmed', value: 'Shop, blog, login, booking, gallery', evidence: [{ messageId: 'm1', quote: 'a shop, a blog, customer login, table booking and a separate gallery page', start: 58, end: 131 }] },
+  });
+  const mergedNeg = mergeReply(
+    {
+      messages: [msgs2[0]],
+      fields: makeFields({
+        deliverable: { status: 'unclear', value: 'Bakery site', evidence: [{ messageId: 'm1', quote: 'simple one-page site for my bakery', start: 9, end: 42 }] },
+        pages: { status: 'unclear', value: 'Shop, blog', evidence: [{ messageId: 'm1', quote: 'a shop, a blog, customer login, table booking and a separate gallery page', start: 58, end: 131 }] },
+      }),
+      conflicts: [{ id: 'c1', fieldKeys: ['deliverable', 'pages'], a: { messageId: 'm1', quote: 'simple one-page site for my bakery', start: 9, end: 42 }, b: { messageId: 'm1', quote: 'a shop, a blog, customer login, table booking and a separate gallery page', start: 58, end: 131 }, status: 'open' }],
+      questions: [],
+    },
+    { messages: msgs2, fields: fields2, conflicts: verifyConflicts(msgs2, [], fields2), questions: [] },
+    ['m2'],
+  );
+  assert.equal(mergedNeg.conflicts.length, 0);
+  assert.equal(mergedNeg.fields.find((f) => f.key === 'deliverable').status, 'confirmed');
+
+  // 3 & 4: Dismissed one-page conflict does not return on overlapping/same-topic quotes, and new conflicts get unique IDs (c2)
+  const dismissedOne = [{ id: 'c1', fieldKeys: ['deliverable', 'pages'], a: { messageId: 'm1', quote: 'simple one-page site for my bakery', start: 9, end: 42 }, b: { messageId: 'm1', quote: 'a shop, a blog, customer login, table booking and a separate gallery page', start: 58, end: 131 }, status: 'dismissed' }];
+  const reflagged = verifyConflicts(
+    msgs2,
+    [{ fieldKeys: ['deliverable', 'pages'], explanation: 'Still one-page', a: { messageId: 'm1', quote: 'one-page site' }, b: { messageId: 'm1', quote: 'separate gallery page' }, question: 'Q?' }],
+    fields2,
+    dismissedOne,
+  );
+  assert.equal(reflagged.length, 0);
+
+  const newConflictWithId = verifyConflicts(
+    msgs2,
+    [{ fieldKeys: ['style'], explanation: 'Style clash', a: { messageId: 'm1', quote: 'We will send the photos' }, b: { messageId: 'm2', quote: 'not one page' }, question: 'Q?' }],
+    fields2,
+    dismissedOne,
+  );
+  assert.equal(newConflictWithId.length, 1);
+  assert.equal(newConflictWithId[0].id, 'c2');
+
+  // 5: applyConflictEffects only lowers the conflict's own fieldKeys, not unrelated fields sharing a quote
+  const sharedQuote = 'simple one-page site for my bakery';
+  const f5 = makeFields({
+    deliverable: { status: 'confirmed', value: 'Bakery site', evidence: [{ messageId: 'm1', quote: sharedQuote, start: 9, end: 42 }] },
+    pages: { status: 'confirmed', value: 'Shop, blog', evidence: [{ messageId: 'm1', quote: 'a shop, a blog', start: 58, end: 72 }] },
+    style: { status: 'confirmed', value: 'Simple', evidence: [{ messageId: 'm1', quote: sharedQuote, start: 9, end: 42 }] },
+  });
+  const app5 = applyConflictEffects(f5, [{ id: 'c1', fieldKeys: ['deliverable', 'pages'], a: { messageId: 'm1', quote: sharedQuote, start: 9, end: 42 }, b: { messageId: 'm1', quote: 'a shop, a blog', start: 58, end: 72 }, question: 'Q?', status: 'open' }], [], DEFAULT_SETTINGS);
+  assert.equal(app5.fields.find((f) => f.key === 'style').status, 'confirmed');
+
+  // 7: Overlapping conflicts affecting the same field restore pre-conflict status when both are dismissed
+  const f7 = makeFields({ pages: { status: 'confirmed', value: '5 pages', evidence: [{ messageId: 'm1', quote: '5 pages', start: 0, end: 7 }] } });
+  const c7a = { id: 'c1', fieldKeys: ['pages'], a: { messageId: 'm1', quote: '5 pages', start: 0, end: 7 }, b: { messageId: 'm1', quote: 'other', start: 8, end: 13 }, question: 'Q1?', status: 'open' };
+  const c7b = { id: 'c2', fieldKeys: ['pages'], a: { messageId: 'm1', quote: '5 pages', start: 0, end: 7 }, b: { messageId: 'm1', quote: 'another', start: 14, end: 21 }, question: 'Q2?', status: 'open' };
+  const b7 = { messages: [{ id: 'm1', role: 'client', text: '5 pages other another' }], ...applyConflictEffects(f7, [c7a, c7b], [], DEFAULT_SETTINGS) };
+  assert.equal(b7.fields.find((f) => f.key === 'pages').status, 'unclear');
+  const d1 = resolveConflict(b7, 'c1', 'dismissed');
+  assert.equal(d1.fields.find((f) => f.key === 'pages').status, 'unclear'); // c2 still open
+  const d2 = resolveConflict(d1, 'c2', 'dismissed');
+  assert.equal(d2.fields.find((f) => f.key === 'pages').status, 'confirmed'); // both dismissed -> restored!
+
+  // 9: Guest reply preserves decided conflicts (where rejected quote is in history) and validates strict schema
+  const mem = await MongoMemoryServer.create();
+  await mongoose.connect(mem.getUri('briefready_conflicts_p4_9'));
+  const srv = app.listen(0);
+  const url = `http://127.0.0.1:${srv.address().port}`;
+  try {
+    await AppSetting.findOneAndUpdate({ key: 'main' }, { maxChars: 20000, maxMessages: 20, guestAnalysesPerHour: 30 }, { upsert: true });
+    clearCaches();
+    t.mock.method(ai.models, 'generateContent', async () => ({
+      text: JSON.stringify({
+        fields: FIELD_KEYS.map((key) =>
+          key === 'features'
+            ? { key, status: 'confirmed', value: 'Razorpay', evidence: [{ messageId: 'm2', quote: 'Razorpay' }], history: [], vagueTerms: [] }
+            : { key, status: 'missing', value: '', evidence: [], history: [], vagueTerms: [] },
+        ),
+        questions: [],
+        conflicts: [],
+      }),
+    }));
+
+    const guestReplyRes = await fetch(`${url}/api/analyze/reply`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        replyText: 'Razorpay',
+        brief: {
+          messages: [{ id: 'm1', sender: 'Client', role: 'client', text: bakeryMsg1 }],
+          fields: makeFields({
+            deliverable: { status: 'confirmed', value: 'One-page site', evidence: [{ messageId: 'm1', quote: 'simple one-page site for my bakery', start: 9, end: 42 }] },
+            pages: {
+              status: 'missing',
+              value: '',
+              history: [{ value: 'Shop, blog', status: 'unclear', evidence: [{ messageId: 'm1', quote: 'a shop, a blog, customer login, table booking and a separate gallery page', start: 58, end: 131 }] }],
+            },
+          }),
+          questions: [],
+          answeredQuestions: [],
+          conflicts: [
+            {
+              id: 'c1',
+              fieldKeys: ['deliverable', 'pages'],
+              explanation: 'One-page vs multi-page',
+              a: { messageId: 'm1', quote: 'simple one-page site for my bakery', start: 9, end: 42 },
+              b: { messageId: 'm1', quote: 'a shop, a blog, customer login, table booking and a separate gallery page', start: 58, end: 131 },
+              question: 'One-page or multi-page?',
+              status: 'first',
+              decidedByUser: true,
+              previousFieldStates: {},
+            },
+          ],
+        },
+      }),
+    }).then((r) => r.json());
+    assert.equal(guestReplyRes.result.conflicts.length, 1);
+    assert.equal(guestReplyRes.result.conflicts[0].status, 'first');
+    assert.equal(guestReplyRes.result.conflicts[0].decidedByUser, true);
   } finally {
     srv.close();
     await mongoose.disconnect();

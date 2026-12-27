@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { Brief, AnalysisLog } from '../models/index.js';
 import { AppError, parse, wrap, hashIp, clientIp } from '../utils/index.js';
 import { optionalAuth } from '../middleware/index.js';
-import { getSettings, buildBriefTitle, isEmptyBrief, appendReplyMessages, mergeReply, verifyConflicts, verifyThreadFields, scanVague, getLexicon, getActiveQuestions } from '../services/core.js';
+import { getSettings, buildBriefTitle, isEmptyBrief, appendReplyMessages, mergeReply, verifyThreadFields, verifyQuote, scanVague, getLexicon, getActiveQuestions } from '../services/core.js';
 import { FIELD_KEYS, STATUSES } from '../config/index.js';
 import { analyzeText } from '../services/analysis.js';
 import { MODEL } from '../services/gemini.js';
@@ -131,6 +131,23 @@ r.post(
       sentAt: z.string().max(80).nullable().optional(),
       text: z.string().trim().min(1).max(settings.maxChars),
     });
+    const conflictQuoteSchema = z.object({
+      messageId: z.string().min(1).max(20),
+      quote: z.string().min(1).max(2000),
+      start: z.number().optional(),
+      end: z.number().optional(),
+    });
+    const conflictInputSchema = z.object({
+      id: z.string().min(1).max(40),
+      fieldKeys: z.array(z.enum(FIELD_KEYS)).min(1).max(8),
+      explanation: z.string().max(500).default(''),
+      a: conflictQuoteSchema,
+      b: conflictQuoteSchema,
+      question: z.string().max(500).default(''),
+      status: z.enum(['open', 'first', 'second', 'dismissed']).default('open'),
+      decidedByUser: z.boolean().default(false),
+      previousFieldStates: z.record(z.string(), z.any()).optional(),
+    });
     const d = parse(
       z
         .object({
@@ -141,7 +158,7 @@ r.post(
             fields: z.array(fieldSchema).length(8),
             questions: z.array(z.object({ key: z.enum(FIELD_KEYS), text: z.string().min(1).max(500), resolved: z.boolean().optional(), reason: z.string().optional(), score: z.number().optional(), risk: z.string().optional() })).default([]),
             answeredQuestions: z.array(z.object({ key: z.enum(FIELD_KEYS), text: z.string(), answer: z.string(), messageId: z.string().nullable().optional() })).default([]),
-            conflicts: z.array(z.any()).default([]),
+            conflicts: z.array(conflictInputSchema).max(10).default([]),
           }),
         })
         .refine((v) => Boolean(v.replyText || v.replyMessages?.length), { message: 'Paste the client reply first.', path: ['replyText'] }),
@@ -194,12 +211,21 @@ r.post(
         ? { ...vf, value: orig.value, status: orig.status, edited: true, aiStatus: vf.status, aiValue: vf.value, pendingClientUpdate: orig.pendingClientUpdate ?? null }
         : { ...vf, pendingClientUpdate: orig?.pendingClientUpdate ?? null };
     });
-    const verifiedConflicts = (d.brief.conflicts || [])
+    const msgMap = new Map(serverMsgs.map((m) => [m.id, m]));
+    const verifiedConflicts = d.brief.conflicts
       .map((c) => {
-        if (!c?.a?.messageId || !c?.a?.quote || !c?.b?.messageId || !c?.b?.quote) return null;
-        const verifiedOpen = verifyConflicts(serverMsgs, [c], verifiedPrevFields, []);
-        if (!verifiedOpen.length) return null;
-        return { ...verifiedOpen[0], id: c.id || verifiedOpen[0].id, status: c.status || 'open', decidedByUser: !!c.decidedByUser, previousFieldStates: c.previousFieldStates || {} };
+        const ma = msgMap.get(c.a.messageId);
+        const mb = msgMap.get(c.b.messageId);
+        if (!ma || !mb || ma.role !== 'client' || mb.role !== 'client') return null;
+        const ha = verifyQuote(ma.text, c.a.quote);
+        const hb = verifyQuote(mb.text, c.b.quote);
+        if (!ha || !hb) return null;
+        return {
+          ...c,
+          a: { messageId: ma.id, quote: ha.exact, start: ha.start, end: ha.end },
+          b: { messageId: mb.id, quote: hb.exact, start: hb.start, end: hb.end },
+          previousFieldStates: c.previousFieldStates || {},
+        };
       })
       .filter(Boolean);
     const prevBrief = { ...d.brief, messages: serverMsgs, fields: verifiedPrevFields, conflicts: verifiedConflicts, vagueSpansByMsg: prevSpans };
@@ -207,7 +233,12 @@ r.post(
     const requestText = appended.messages.map((m) => m.text).join('\n\n');
     let result;
     try {
-      result = await analyzeText({ text: requestText, messages: appended.messages, openQuestions: getActiveQuestions(prevBrief.questions, prevBrief.fields) });
+      result = await analyzeText({
+        text: requestText,
+        messages: appended.messages,
+        openQuestions: getActiveQuestions(prevBrief.questions, prevBrief.fields),
+        existingConflicts: verifiedConflicts,
+      });
     } catch (e) {
       await AnalysisLog.create({ userId: user?._id ?? null, ipHash, result: 'error', errorCode: e.code || 'INTERNAL', latencyMs: Date.now() - started, inputLength: replyLen, model: MODEL });
       throw e;

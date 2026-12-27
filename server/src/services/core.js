@@ -1,7 +1,29 @@
 import { AppSetting, LexiconTerm } from '../models/index.js';
-import { DEFAULT_SETTINGS, FEATURE_CATEGORIES, FIELD_KEYS, FIELD_LABELS } from '../config/index.js';
+import { DEFAULT_SETTINGS, FIELD_KEYS, FIELD_LABELS } from '../config/index.js';
 import { normalizeWithMap, normalizeQuote } from '../utils/index.js';
 import { parseThread } from './thread.js';
+import {
+  applyConflictEffects,
+  applyStatusRules,
+  countStatuses,
+  DATE_PATTERNS,
+  extractCalendarDate,
+  hasCountedOrMultiplePages,
+  rankQuestions,
+  resolveConflict,
+  riskBand,
+  spansOverlap,
+} from './conflictLogic.js';
+
+export {
+  applyConflictEffects,
+  applyStatusRules,
+  countStatuses,
+  rankQuestions,
+  resolveConflict,
+  riskBand,
+  spansOverlap,
+};
 
 /* ---------- cached settings + lexicon (60s, cleared on admin edits) ---------- */
 let settingsCache = null;
@@ -63,83 +85,6 @@ export function verifyQuote(text, quote) {
   return { start, end, exact: text.slice(start, end) };
 }
 
-/** Rules that can only LOWER a field status, never raise it. */
-const MONTHS = '(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)';
-const DATE_PATTERNS = [
-  /\b(?:19|20)\d{2}[-/](?:0?[1-9]|1[0-2])[-/](?:0?[1-9]|[12]\d|3[01])\b/,
-  /\b(?:0?[1-9]|[12]\d|3[01])[/-](?:0?[1-9]|1[0-2])[/-](?:19|20)?\d{2}\b/,
-  /\b(?:0?[1-9]|[12]\d|3[01])\.(?:0?[1-9]|1[0-2])\.(?:19|20)\d{2}\b/,
-  new RegExp(`\\b\\d{1,2}(?:st|nd|rd|th)?\\s+(?:of\\s+)?${MONTHS}(?:,?\\s+\\d{2,4})?\\b`, 'i'),
-  new RegExp(`\\b${MONTHS}\\s+\\d{1,2}(?:st|nd|rd|th)?(?:,?\\s+\\d{2,4})?\\b`, 'i'),
-];
-
-function extractCalendarDate(text = '') {
-  for (const re of DATE_PATTERNS) {
-    const m = text.match(re);
-    if (m) return m[0];
-  }
-  return null;
-}
-
-function hasRealCalendarDate(text = '') {
-  return DATE_PATTERNS.some((re) => re.test(text));
-}
-
-function hasUnspecifiedFeatureCategory(text = '') {
-  for (const entry of FEATURE_CATEGORIES) {
-    if (!entry.categoryPattern.test(text)) continue;
-    const hasProvider =
-      entry.providers.some((p) => new RegExp(`\\b${esc(p)}\\b`, 'i').test(text)) ||
-      (entry.caseSensitiveProviders || []).some((p) => new RegExp(`\\b${esc(p)}\\b`).test(text));
-    if (!hasProvider) return true;
-  }
-  return false;
-}
-
-function hasCountedOrMultiplePages(text = '') {
-  if (/\b(?:\d+|one|single|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|fifteen|twenty)[\s-]+(?:pages?|page|screens?|screen|views?|view|tabs?)\b/i.test(text)) {
-    return true;
-  }
-  // A singular "page" without a count or list (e.g. "a clean, modern page") is not multiple pages
-  if (/\bpage\b/i.test(text) && !/\bpages\b/i.test(text) && !/\band\b/i.test(text)) {
-    return false;
-  }
-  const cleaned = text
-    .replace(/\b(?:some|a\s+few|few|several|multiple|standard|basic|main|key|core|other)\s+(?:pages?|screens?|views?)\b/gi, '')
-    .replace(/\b(?:pages?|screens?|views?|etc\.?)\b/gi, '');
-  const parts = cleaned
-    .split(/[,/&+\n]|\band\b|\bplus\b/i)
-    .map((s) => s.trim())
-    .filter((s) => s.length >= 2);
-  return parts.length >= 2;
-}
-
-export function applyStatusRules(field) {
-  if (!field || field.status === 'missing') return field;
-  if (field.status !== 'confirmed') return field;
-
-  const allQuotes = [
-    ...(Array.isArray(field.evidence) ? field.evidence.map((e) => e?.quote || '') : []),
-    field.quote || '',
-  ]
-    .filter(Boolean)
-    .join(' ');
-
-  if (!field.value || !field.value.trim()) {
-    return { ...field, status: allQuotes ? 'unclear' : 'missing' };
-  }
-  if (field.key === 'deadline' && !hasRealCalendarDate(allQuotes)) {
-    return { ...field, status: 'unclear' };
-  }
-  if (field.key === 'features' && hasUnspecifiedFeatureCategory(`${allQuotes} ${field.value || ''}`)) {
-    return { ...field, status: 'unclear' };
-  }
-  if (field.key === 'pages' && !hasCountedOrMultiplePages(`${allQuotes} ${field.value || ''}`)) {
-    return { ...field, status: 'unclear' };
-  }
-  return field;
-}
-
 /** Takes validated model output, enforces our rules, returns verified fields. */
 export function verifyFields(text, modelFields, vagueSpans) {
   return verifyThreadFields(
@@ -176,6 +121,7 @@ const maxMessageOrder = (evList, msgMap) =>
 
 const DEADLINE_CUE_RE = /\b(launch|deadline|deliver|delivery|live|make\s+it|move\s+it|go\s+live)\b/i;
 
+const MONTHS = '(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)';
 const DATE_MONTHS = {
   jan: 1, january: 1, feb: 2, february: 2, mar: 3, march: 3, apr: 4, april: 4,
   may: 5, jun: 6, june: 6, jul: 7, july: 7, aug: 8, august: 8,
@@ -387,6 +333,10 @@ const conflictPairKey = (a, b) => {
 
 const ONE_PAGE_RE = /\b(?:one|single|1)[\s-]?page\b/i;
 const ONE_PAGE_DOC_RE = /\b(?:one|single|1)[\s-]?page\s+(?:brochure|document|pdf|summary|flyer|guide|sheet)\b/i;
+const ONE_PAGE_REJECT_RE = /\b(?:not\s+(?:a\s+)?(?:one|single|1)[\s-]?page|instead\s+of\s+(?:a\s+)?(?:one|single|1)[\s-]?page|no\s+longer\s+(?:a\s+)?(?:one|single|1)[\s-]?page)\b/i;
+
+const isOnePageConflict = (c) =>
+  Boolean(c && (ONE_PAGE_RE.test(c.a?.quote || '') || ONE_PAGE_RE.test(c.b?.quote || '')));
 
 function detectOnePageConflict(messages, fields) {
   const pagesField = fields.find((f) => f.key === 'pages');
@@ -399,15 +349,12 @@ function detectOnePageConflict(messages, fields) {
   if (!hasCountedOrMultiplePages(pagesWithoutOnePage)) return null;
 
   const msgMap = new Map(messages.map((m) => [m.id, m]));
-  const historySpans = new Set(
-    fields.flatMap((f) => (f.history || []).flatMap((h) => (h.evidence || []).map((e) => `${e.messageId}:${e.start}:${e.end}`))),
-  );
+  const historyEvs = fields.flatMap((f) => (f.history || []).flatMap((h) => h.evidence || []));
 
   let onePageHit = null;
-  // Prefer deliverable/pages/features current evidence first, then scan client messages
   for (const f of fields) {
     for (const ev of f.evidence || []) {
-      if (ONE_PAGE_RE.test(ev.quote) && !ONE_PAGE_DOC_RE.test(ev.quote)) {
+      if (ONE_PAGE_RE.test(ev.quote) && !ONE_PAGE_DOC_RE.test(ev.quote) && !historyEvs.some((he) => spansOverlap(ev, he))) {
         onePageHit = ev;
         break;
       }
@@ -417,17 +364,27 @@ function detectOnePageConflict(messages, fields) {
   if (!onePageHit) {
     for (const m of messages) {
       if (m.role !== 'client') continue;
+      if (ONE_PAGE_REJECT_RE.test(m.text)) continue;
       const match = m.text.match(/[^.!?\n]*\b(?:one|single|1)[\s-]?page\b[^.!?\n]*/i);
       if (match && !ONE_PAGE_DOC_RE.test(match[0])) {
         const hit = verifyQuote(m.text, match[0].trim());
-        if (hit && !historySpans.has(`${m.id}:${hit.start}:${hit.end}`)) {
-          onePageHit = { messageId: m.id, quote: hit.exact, start: hit.start, end: hit.end };
-          break;
+        if (hit) {
+          const cand = { messageId: m.id, quote: hit.exact, start: hit.start, end: hit.end };
+          if (!historyEvs.some((he) => spansOverlap(cand, he))) {
+            onePageHit = cand;
+            break;
+          }
         }
       }
     }
   }
   if (!onePageHit) return null;
+
+  // Finding 2: if a later client message explicitly rejects one-page ("not one page", "instead of one page", "no longer one page"), do not flag
+  const hitOrder = msgMap.get(onePageHit.messageId)?.order ?? 0;
+  if (messages.some((m) => m.role === 'client' && m.order > hitOrder && ONE_PAGE_REJECT_RE.test(m.text))) {
+    return null;
+  }
 
   const multiEv = pagesField.evidence.find((e) => hasCountedOrMultiplePages(e.quote.replace(/\b(?:one|single|1)[\s-]?page(?:\s+(?:site|website|app|layout))?\b/gi, ''))) || pagesField.evidence[0];
   if (!multiEv || normalizeQuote(onePageHit.quote) === normalizeQuote(multiEv.quote)) return null;
@@ -444,16 +401,39 @@ function detectOnePageConflict(messages, fields) {
 
 export function verifyConflicts(messages, modelConflicts = [], fields = [], existingConflicts = []) {
   const msgMap = new Map((messages || []).map((m) => [m.id, m]));
-  const historySpans = new Set(
-    (fields || []).flatMap((f) => (f.history || []).flatMap((h) => (h.evidence || []).map((e) => `${e.messageId}:${normalizeQuote(e.quote)}`))),
-  );
-  const blockedPairs = new Set(
-    (existingConflicts || [])
-      .filter((c) => c.status !== 'open' && c.a?.quote && c.b?.quote)
-      .map((c) => conflictPairKey(c.a, c.b)),
-  );
-  const seenPairs = new Set();
+  const historyEvs = (fields || []).flatMap((f) => (f.history || []).flatMap((h) => h.evidence || []));
+
+  const nonOpenExisting = (existingConflicts || []).filter((c) => c.status !== 'open' && c.a?.quote && c.b?.quote);
+  const maxExistingOrder = (ec) => Math.max(msgMap.get(ec.a?.messageId)?.order ?? 0, msgMap.get(ec.b?.messageId)?.order ?? 0);
+
+  // Finding 4: monotonic unique IDs above any existing conflict IDs
+  let nextNum = 0;
+  for (const ec of existingConflicts || []) {
+    const m = String(ec.id || '').match(/^c(\d+)$/);
+    if (m) nextNum = Math.max(nextNum, Number(m[1]));
+  }
+
   const out = [];
+
+  const isSameAsExistingNonOpen = (c) =>
+    nonOpenExisting.some((ec) => {
+      const bothOverlap =
+        (spansOverlap(c.a, ec.a) && spansOverlap(c.b, ec.b)) ||
+        (spansOverlap(c.a, ec.b) && spansOverlap(c.b, ec.a));
+      if (bothOverlap) return true;
+      if (isOnePageConflict(c) && isOnePageConflict(ec)) {
+        const newMaxOrder = Math.max(msgMap.get(c.a.messageId)?.order ?? 0, msgMap.get(c.b.messageId)?.order ?? 0);
+        if (newMaxOrder <= maxExistingOrder(ec)) return true;
+      }
+      return false;
+    });
+
+  const isDuplicateInOut = (c) =>
+    out.some(
+      (oc) =>
+        (spansOverlap(c.a, oc.a) && spansOverlap(c.b, oc.b)) ||
+        (spansOverlap(c.a, oc.b) && spansOverlap(c.b, oc.a)),
+    );
 
   const tryAdd = (c) => {
     if (!c?.a?.messageId || !c?.a?.quote || !c?.b?.messageId || !c?.b?.quote) return;
@@ -463,18 +443,18 @@ export function verifyConflicts(messages, modelConflicts = [], fields = [], exis
     const ha = verifyQuote(ma.text, c.a.quote);
     const hb = verifyQuote(mb.text, c.b.quote);
     if (!ha || !hb) return;
-    if (normalizeQuote(ha.exact) === normalizeQuote(hb.exact) && ma.id === mb.id) return;
-    if (historySpans.has(`${ma.id}:${normalizeQuote(ha.exact)}`) || historySpans.has(`${mb.id}:${normalizeQuote(hb.exact)}`)) return;
 
     const a = { messageId: ma.id, quote: ha.exact, start: ha.start, end: ha.end };
     const b = { messageId: mb.id, quote: hb.exact, start: hb.start, end: hb.end };
-    const pk = conflictPairKey(a, b);
-    if (blockedPairs.has(pk) || seenPairs.has(pk)) return;
-    seenPairs.add(pk);
+
+    if (ma.id === mb.id && spansOverlap(a, b)) return;
+    // Finding 1: compare against history by message and overlapping positions
+    if (historyEvs.some((he) => spansOverlap(a, he)) || historyEvs.some((he) => spansOverlap(b, he))) return;
+    if (isSameAsExistingNonOpen({ a, b }) || isDuplicateInOut({ a, b })) return;
 
     const fieldKeys = (Array.isArray(c.fieldKeys) ? c.fieldKeys : []).filter((k) => FIELD_KEYS.includes(k));
     out.push({
-      id: `c${out.length + 1}`,
+      id: `c${++nextNum}`,
       fieldKeys: fieldKeys.length ? fieldKeys : ['pages'],
       explanation: String(c.explanation || 'Two parts of the request disagree with each other.').trim(),
       a,
@@ -494,118 +474,14 @@ export function verifyConflicts(messages, modelConflicts = [], fields = [], exis
   if (out.length < 5) {
     const det = detectOnePageConflict(messages, fields);
     if (det) {
-      // Avoid duplicating if an existing verified conflict already flags pages/deliverable with one-page
       const alreadyCoversOnePage = out.some(
-        (c) => (c.fieldKeys.includes('pages') || c.fieldKeys.includes('deliverable')) && (ONE_PAGE_RE.test(c.a.quote) || ONE_PAGE_RE.test(c.b.quote)),
+        (c) => (c.fieldKeys.includes('pages') || c.fieldKeys.includes('deliverable')) && isOnePageConflict(c),
       );
       if (!alreadyCoversOnePage) tryAdd(det);
     }
   }
 
   return out.slice(0, 5);
-}
-
-export function applyConflictEffects(fields, conflicts, modelQuestions = [], settings = DEFAULT_SETTINGS) {
-  const openConflicts = (conflicts || []).filter((c) => c.status === 'open');
-  const nextFields = (fields || []).map((f) => ({ ...f }));
-  const extraQuestions = [...(modelQuestions || [])];
-
-  for (const c of openConflicts) {
-    const affectedKeys = new Set(c.fieldKeys || []);
-    for (const f of nextFields) {
-      if ((f.evidence || []).some((e) => (e.messageId === c.a.messageId && e.start === c.a.start) || (e.messageId === c.b.messageId && e.start === c.b.start))) {
-        affectedKeys.add(f.key);
-      }
-    }
-    const prevStates = { ...(c.previousFieldStates || {}) };
-    for (const k of affectedKeys) {
-      const f = nextFields.find((x) => x.key === k);
-      if (!f || f.edited) continue; // 4.8b: never change hand-edited fields without showing user
-      if (!prevStates[k]) {
-        prevStates[k] = { status: f.status, value: f.value, evidence: f.evidence || [], history: f.history || [] };
-      }
-      if (f.status === 'confirmed') f.status = 'unclear';
-    }
-    c.previousFieldStates = prevStates;
-
-    const qKey = [...affectedKeys][0] || 'pages';
-    if (c.question && !extraQuestions.some((q) => q.key === qKey && q.text === c.question)) {
-      extraQuestions.unshift({ key: qKey, text: c.question, reason: c.explanation });
-    }
-  }
-
-  const questions = rankQuestions(nextFields, extraQuestions, settings, FIELD_LABELS);
-  return { fields: nextFields, conflicts, questions, counts: countStatuses(nextFields) };
-}
-
-export function resolveConflict(brief, conflictId, choice, settings = DEFAULT_SETTINGS) {
-  const conflicts = (brief.conflicts || []).map((c) => ({ ...c, previousFieldStates: { ...(c.previousFieldStates || {}) } }));
-  const c = conflicts.find((x) => x.id === conflictId);
-  if (!c) return null;
-
-  let fields = (brief.fields || []).map((f) => ({ ...f, evidence: [...(f.evidence || [])], history: [...(f.history || [])] }));
-
-  if (choice === 'open') {
-    // Undo the user's conflict choice
-    for (const [k, snap] of Object.entries(c.previousFieldStates || {})) {
-      const f = fields.find((x) => x.key === k);
-      if (!f || f.edited) continue;
-      f.status = snap.status;
-      f.value = snap.value ?? f.value;
-      f.evidence = snap.evidence ?? f.evidence;
-      f.history = snap.history ?? f.history;
-      f.quote = f.evidence[0]?.quote || null;
-      f.start = f.evidence[0]?.start;
-      f.end = f.evidence[0]?.end;
-    }
-    c.status = 'open';
-    c.decidedByUser = false;
-    const applied = applyConflictEffects(fields, conflicts, brief.questions || [], settings);
-    return { ...brief, ...applied };
-  }
-
-  if (choice === 'dismissed') {
-    c.status = 'dismissed';
-    c.decidedByUser = true;
-    for (const [k, snap] of Object.entries(c.previousFieldStates || {})) {
-      const f = fields.find((x) => x.key === k);
-      if (!f || f.edited) continue;
-      const stillInOtherOpen = conflicts.some((oc) => oc.id !== c.id && oc.status === 'open' && oc.fieldKeys.includes(k));
-      if (!stillInOtherOpen) f.status = snap.status;
-    }
-  } else if (choice === 'first' || choice === 'second') {
-    c.status = choice;
-    c.decidedByUser = true;
-    const chosen = choice === 'first' ? c.a : c.b;
-    const rejected = choice === 'first' ? c.b : c.a;
-
-    for (const k of new Set([...(c.fieldKeys || []), ...Object.keys(c.previousFieldStates || {})])) {
-      const f = fields.find((x) => x.key === k);
-      if (!f || f.edited) continue;
-      if (!c.previousFieldStates[k]) {
-        c.previousFieldStates[k] = { status: f.status, value: f.value, evidence: [...f.evidence], history: [...f.history] };
-      }
-      const hadRejected = f.evidence.some((e) => e.messageId === rejected.messageId && (e.start === rejected.start || normalizeQuote(e.quote) === normalizeQuote(rejected.quote)));
-      if (hadRejected) {
-        f.evidence = f.evidence.filter((e) => !(e.messageId === rejected.messageId && (e.start === rejected.start || normalizeQuote(e.quote) === normalizeQuote(rejected.quote))));
-        if (!f.history.some((h) => h.evidence?.some((e) => e.quote === rejected.quote))) {
-          f.history.push({ value: rejected.quote, status: 'unclear', evidence: [rejected] });
-        }
-      }
-      f.quote = f.evidence[0]?.quote || null;
-      f.start = f.evidence[0]?.start;
-      f.end = f.evidence[0]?.end;
-      if (f.evidence.length === 0) {
-        f.status = 'unclear';
-      } else if (f.evidence.some((e) => e.messageId === chosen.messageId && e.start === chosen.start) || !hadRejected) {
-        const prevStatus = c.previousFieldStates[k]?.status || 'confirmed';
-        f.status = applyStatusRules({ ...f, status: prevStatus === 'missing' ? 'unclear' : prevStatus }).status;
-      }
-    }
-  }
-
-  const applied = applyConflictEffects(fields, conflicts, brief.questions || [], settings);
-  return { ...brief, ...applied };
 }
 
 export const getActiveQuestions = (questions = [], fields = []) =>
@@ -775,6 +651,9 @@ export function mergeReply(previousBrief, newResult, addedIds = [], settings = D
 
   // 4.8: Merge conflicts — keep dismissed/resolved conflicts, keep open conflicts if reply didn't settle them, add new conflicts
   const prevConflicts = Array.isArray(previousBrief.conflicts) ? previousBrief.conflicts : [];
+  const replyMsgs = (newResult.messages || previousBrief.messages || []).filter((m) => addedSet.has(m.id));
+  const replyRejectsOnePage = replyMsgs.some((m) => m.role === 'client' && ONE_PAGE_REJECT_RE.test(m.text));
+
   const keptConflicts = [];
   for (const pc of prevConflicts) {
     if (pc.status !== 'open') {
@@ -782,17 +661,16 @@ export function mergeReply(previousBrief, newResult, addedIds = [], settings = D
       continue;
     }
     const anySettledByReply = (pc.fieldKeys || []).some((k) => changedSet.has(k) && fields.find((f) => f.key === k)?.status === 'confirmed');
-    if (!anySettledByReply) {
+    const onePageSettled = isOnePageConflict(pc) && replyRejectsOnePage;
+    if (!anySettledByReply && !onePageSettled) {
       keptConflicts.push(pc);
     }
   }
   const newConflicts = verifyConflicts(newResult.messages || previousBrief.messages || [], newResult.conflicts || [], fields, keptConflicts);
-  const existingKeys = new Set(keptConflicts.map((c) => conflictPairKey(c.a, c.b)));
   const mergedConflicts = [
     ...keptConflicts,
-    ...newConflicts.filter((nc) => !existingKeys.has(conflictPairKey(nc.a, nc.b))),
+    ...newConflicts,
   ].slice(0, 5);
-  mergedConflicts.forEach((c, idx) => { c.id = c.id || `c${idx + 1}`; });
 
   const applied = applyConflictEffects(fields, mergedConflicts, questions, settings);
   const finalFields = applied.fields;
@@ -821,46 +699,6 @@ export function mergeReply(previousBrief, newResult, addedIds = [], settings = D
   };
 }
 
-/* ---------- risk ranking ---------- */
-export const riskBand = (s) => (s >= 0.8 ? 'high' : s >= 0.5 ? 'medium' : 'low');
-
-const DEFAULT_FALLBACK_QUESTION = {
-  deadline: 'What exact calendar date do you need this delivered by?',
-};
-
-export function rankQuestions(fields, modelQuestions, settings, labels) {
-  const order = FIELD_KEYS;
-  const scored = fields
-    .filter((f) => f.status !== 'confirmed')
-    .map((f) => {
-      const score = +(settings.fieldWeights[f.key] * settings.statusFactors[f.status]).toFixed(2);
-      const q = modelQuestions.find((x) => x.key === f.key);
-      if (f.conflictDates?.length === 2) {
-        return {
-          key: f.key,
-          text: `Which deadline date is correct: ${f.conflictDates[0]} or ${f.conflictDates[1]}?`,
-          reason: 'Two different deadline dates appear in the client messages.',
-          score,
-          risk: riskBand(score),
-          resolved: false,
-        };
-      }
-      const qValid = q?.text?.trim() && (f.status !== 'unclear' || f.key !== 'deadline' || /date/i.test(q.text));
-      return {
-        key: f.key,
-        text: qValid ? q.text.trim() : DEFAULT_FALLBACK_QUESTION[f.key] || `Could you tell us more about the ${labels[f.key].toLowerCase()}?`,
-        reason:
-          q?.reason?.trim() ||
-          (f.status === 'missing' ? `${labels[f.key]} is not mentioned in the request.` : `${labels[f.key]} is only partly described.`),
-        score,
-        risk: riskBand(score),
-        resolved: false,
-      };
-    });
-  scored.sort((a, b) => b.score - a.score || order.indexOf(a.key) - order.indexOf(b.key));
-  return scored.slice(0, settings.maxQuestions);
-}
-
 export const isEmptyBrief = (fields) => !fields?.length || fields.every((f) => f.status === 'missing');
 
 export function buildBriefTitle(text, fields, maxLen = 60) {
@@ -887,9 +725,3 @@ export function buildBriefTitle(text, fields, maxLen = 60) {
   const cut = space > 0 ? sliced.slice(0, space) : sliced;
   return cut.replace(/[,;:\-\s]+$/, '') || sliced;
 }
-
-export const countStatuses = (fields) => ({
-  confirmed: fields.filter((f) => f.status === 'confirmed').length,
-  unclear: fields.filter((f) => f.status === 'unclear').length,
-  missing: fields.filter((f) => f.status === 'missing').length,
-});

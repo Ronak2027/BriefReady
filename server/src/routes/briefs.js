@@ -236,7 +236,7 @@ r.post(
     const replyLen = d.replyText ? d.replyText.length : d.replyMessages.reduce((n, m) => n + m.text.length, 0);
     let result;
     try {
-      result = await analyzeText({ text: requestText, messages: appended.messages, openQuestions: getActiveQuestions(prev.questions, prev.fields) });
+      result = await analyzeText({ text: requestText, messages: appended.messages, openQuestions: getActiveQuestions(prev.questions, prev.fields), existingConflicts: prev.conflicts });
     } catch (e) {
       await AnalysisLog.create({ userId: user._id, ipHash, result: 'error', errorCode: e.code || 'INTERNAL', latencyMs: Date.now() - started, inputLength: replyLen, model: MODEL });
       throw e;

@@ -283,7 +283,7 @@ export function BriefFieldCard({ field, messages = [], pulse, active, highlighte
             const hm = h.evidence?.[0] ? msgMap[h.evidence[0].messageId] : null;
             return (
               <p key={idx} className="mt-1.5 text-xs text-muted">
-                Earlier: {h.value}{hm?.sentAt ? ` (${hm.sentAt})` : ''}
+                Earlier: {h.value}{h.rejectedByUser ? ' (Rejected by you)' : hm?.sentAt ? ` (${hm.sentAt})` : ''}
               </p>
             );
           })}

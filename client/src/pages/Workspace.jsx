@@ -6,7 +6,8 @@ import { api, errMsg, isCancel } from '../lib/api';
 import { useAuth } from '../context/Auth';
 import { Button, BriefStatusBadge, ConfirmDialog, ErrorState, Logo, Menu, Modal } from '../components/ui';
 import { AnalysisOverview, AnsweredQuestionsPanel, BriefFieldCard, CompletenessChecklist, ConflictsPanel, DEFAULT_MAX_CHARS, InputPanel, LoadingResult, QuestionsPanel, ReplyPanel, RequestViewer, ThreadReviewPanel } from '../components/workspace';
-import { briefToText, copyText, cx, countsOf, download, FIELD_KEYS, GUEST_STORAGE_KEY, parseGuestState, resolveGuestConflict } from '../lib/utils';
+import { briefToText, copyText, cx, countsOf, download, FIELD_KEYS, GUEST_STORAGE_KEY, parseGuestState } from '../lib/utils';
+import { resolveConflict } from '../lib/conflictLogic';
 import { parseThread } from '../lib/thread';
 
 function readGuestState() {
@@ -453,7 +454,7 @@ function WorkspaceInner({ guest = false }) {
       }
       return;
     }
-    setData((cur) => resolveGuestConflict(cur, conflictId, choice));
+    setData((cur) => resolveConflict(cur, conflictId, choice));
     toast.success(choice === 'open' ? 'Conflict restored' : 'Choice saved');
   };
 
