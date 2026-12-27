@@ -22,6 +22,10 @@ function Shell({ title, subtitle, children, footer }) {
   );
 }
 
+const DEMO_EMAIL = (import.meta.env.VITE_DEMO_EMAIL || '').trim();
+const DEMO_PASSWORD = import.meta.env.VITE_DEMO_PASSWORD || '';
+const hasDemo = Boolean(DEMO_EMAIL && DEMO_PASSWORD);
+
 export function Login() {
   const { user, login } = useAuth();
   const nav = useNavigate();
@@ -31,6 +35,8 @@ export function Login() {
   const [formErr, setFormErr] = useState('');
   const [busy, setBusy] = useState(false);
   if (user) return <Navigate to="/dashboard" replace />;
+
+  const nextPath = loc.state?.from && loc.state.from !== '/login' ? loc.state.from : '/dashboard';
 
   const submit = async (e) => {
     e.preventDefault();
@@ -42,19 +48,35 @@ export function Login() {
     setBusy(true);
     try {
       await login(f);
-      nav(loc.state?.from && loc.state.from !== '/login' ? loc.state.from : '/dashboard', { replace: true });
+      nav(nextPath, { replace: true });
     } catch (err) { setFormErr(errMsg(err, 'Could not sign in.')); } finally { setBusy(false); }
+  };
+
+  const openDemo = async () => {
+    setErrs({}); setFormErr('');
+    setBusy(true);
+    try {
+      await login({ email: DEMO_EMAIL, password: DEMO_PASSWORD });
+      nav(nextPath, { replace: true });
+    } catch (err) { setFormErr(errMsg(err, 'Could not sign in to the demo account.')); } finally { setBusy(false); }
   };
 
   return (
     <Shell title="Welcome back" subtitle="Log in to your BriefReady account." footer={<>Don't have an account? <Link to="/register" className="font-semibold text-brand hover:underline">Create one</Link></>}>
+      {hasDemo && (
+        <div className="mb-5 rounded-lg border border-indigo-200 bg-brand-tint/60 p-4">
+          <p className="text-[13px] font-semibold text-ink">Demo account for judges</p>
+          <dl className="mt-2 space-y-1 text-xs text-slate-700">
+            <div className="flex items-center justify-between gap-2"><dt className="text-muted">Email</dt><dd className="font-mono font-medium">{DEMO_EMAIL}</dd></div>
+            <div className="flex items-center justify-between gap-2"><dt className="text-muted">Password</dt><dd className="font-mono font-medium">{DEMO_PASSWORD}</dd></div>
+          </dl>
+          <Button type="button" size="sm" className="mt-3 w-full" onClick={openDemo} loading={busy}>Open demo account</Button>
+        </div>
+      )}
       <form onSubmit={submit} noValidate className="space-y-4">
         {formErr && <div role="alert" className="rounded-lg border border-red-200 bg-bad-tint px-3 py-2.5 text-[13px] text-bad-ink">{formErr}</div>}
         <TextInput label="Email address" type="email" autoComplete="email" placeholder="you@company.com" value={f.email} error={errs.email} onChange={(e) => setF({ ...f, email: e.target.value })} />
         <TextInput label="Password" type="password" autoComplete="current-password" value={f.password} error={errs.password} onChange={(e) => setF({ ...f, password: e.target.value })} />
-        <div className="flex justify-end -mt-1">
-          <button type="button" className="text-xs font-medium text-brand hover:underline" onClick={() => toast('Password reset by email is not available yet. Ask an admin to help.', { icon: 'ℹ️' })}>Forgot password?</button>
-        </div>
         <Button type="submit" className="w-full" loading={busy}>Sign In</Button>
         <Button as={Link} to="/guest" variant="secondary" className="w-full">Continue as guest</Button>
       </form>
@@ -65,11 +87,11 @@ export function Login() {
 export function Register() {
   const { user, register } = useAuth();
   const nav = useNavigate();
-  const [f, setF] = useState({ name: '', email: '', password: '', confirm: '', terms: false });
+  const [f, setF] = useState({ name: '', email: '', password: '', confirm: '' });
   const [errs, setErrs] = useState({});
   const [busy, setBusy] = useState(false);
   if (user) return <Navigate to="/dashboard" replace />;
-  const set = (k) => (e) => setF({ ...f, [k]: e.target.type === 'checkbox' ? e.target.checked : e.target.value });
+  const set = (k) => (e) => setF({ ...f, [k]: e.target.value });
 
   const submit = async (e) => {
     e.preventDefault();
@@ -78,7 +100,6 @@ export function Register() {
     if (!emailOk(f.email)) x.email = 'Enter a valid email address.';
     const pe = pwErrors(f.password); if (pe) x.password = pe;
     if (f.confirm !== f.password) x.confirm = 'Passwords do not match.';
-    if (!f.terms) x.terms = 'Please accept to continue.';
     setErrs(x);
     if (Object.keys(x).length) return;
     setBusy(true);
@@ -97,13 +118,6 @@ export function Register() {
         <TextInput label="Email address" type="email" autoComplete="email" placeholder="you@company.com" value={f.email} error={errs.email} onChange={set('email')} />
         <TextInput label="Password" type="password" autoComplete="new-password" hint="At least 8 characters, with a letter and a number." value={f.password} error={errs.password} onChange={set('password')} />
         <TextInput label="Confirm password" type="password" autoComplete="new-password" value={f.confirm} error={errs.confirm} onChange={set('confirm')} />
-        <div>
-          <label className="flex cursor-pointer items-start gap-2.5 text-[13px] text-muted">
-            <input type="checkbox" checked={f.terms} onChange={set('terms')} className="mt-0.5 h-4 w-4 rounded border-line accent-brand" />
-            <span>I understand my briefs are stored and I can delete them at any time. I agree to the <a href="/#privacy" className="text-brand hover:underline">Terms and Privacy note</a>.</span>
-          </label>
-          {errs.terms && <p role="alert" className="mt-1.5 text-xs text-bad">{errs.terms}</p>}
-        </div>
         <Button type="submit" className="w-full" loading={busy}>Create Account</Button>
       </form>
     </Shell>

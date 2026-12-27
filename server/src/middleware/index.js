@@ -49,16 +49,17 @@ export async function requireAuth(req, _res, next) {
 export const requireRole = (...roles) => (req, _res, next) =>
   roles.includes(req.user?.role) ? next() : next(new AppError(403, 'FORBIDDEN', 'You do not have access to this.'));
 
-const limiter = (windowMs, max, message) =>
+const limiter = (windowMs, max, message, extra = {}) =>
   rateLimit({
     windowMs,
     max,
     standardHeaders: true,
     legacyHeaders: false,
     handler: (_req, _res, next) => next(new AppError(429, 'RATE_LIMITED', message)),
+    ...extra,
   });
 
-export const loginLimiter = limiter(15 * 60 * 1000, 10, 'Too many login attempts. Try again in 15 minutes.');
+export const loginLimiter = limiter(15 * 60 * 1000, 10, 'Too many login attempts. Try again in 15 minutes.', { skipSuccessfulRequests: true });
 export const registerLimiter = limiter(60 * 60 * 1000, 20, 'Too many accounts created from this network. Try again later.');
 export const generalLimiter = limiter(15 * 60 * 1000, 600, 'Too many requests. Slow down a little.');
 

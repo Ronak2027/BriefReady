@@ -9,6 +9,19 @@ import { clearCaches, getSettings } from '../services/core.js';
 
 const r = Router();
 r.use(requireAuth, requireRole('admin'));
+r.use((req, _res, next) => {
+  if (req.user?.isDemo && req.method !== 'GET' && req.method !== 'HEAD') {
+    return next(new AppError(403, 'DEMO_READ_ONLY', 'Read-only in the demo account'));
+  }
+  next();
+});
+const maskUser = (u, viewer) => {
+  if (!viewer?.isDemo || !u || String(u._id) === String(viewer._id)) {
+    return { name: u?.name, email: u?.email };
+  }
+  const tag = String(u._id).slice(-4);
+  return { name: `User #${tag}`, email: '***@***' };
+};
 const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const oid = (id) => {
   if (!mongoose.isValidObjectId(id)) throw new AppError(400, 'INVALID_ID', 'Invalid id.');
@@ -18,7 +31,7 @@ const oid = (id) => {
 /* ---------- overview ---------- */
 r.get(
   '/stats',
-  wrap(async (_req, res) => {
+  wrap(async (req, res) => {
     const today = new Date(new Date().setHours(0, 0, 0, 0));
     const from14 = new Date(today.getTime() - 13 * 86400_000);
     const [users, briefs, analyses, analysesToday, failedToday, avg, perDayRaw, recent] = await Promise.all([
@@ -43,7 +56,7 @@ r.get(
       users, briefs, analyses, analysesToday, failedToday,
       avgLatencyMs: Math.round(avg[0]?.avg || 0),
       perDay,
-      recent: recent.map(logRow),
+      recent: recent.map((l) => logRow(l, req.user)),
     });
   }),
 );
@@ -53,12 +66,19 @@ r.get(
   '/users',
   wrap(async (req, res) => {
     const q = parse(z.object({ q: z.string().max(100).optional(), page: z.coerce.number().int().min(1).default(1), limit: z.coerce.number().int().min(1).max(50).default(10) }), req.query);
-    const f = q.q ? { $or: [{ name: { $regex: esc(q.q), $options: 'i' } }, { email: { $regex: esc(q.q), $options: 'i' } }] } : {};
+    let f = {};
+    if (q.q) {
+      const searchOr = [{ name: { $regex: esc(q.q), $options: 'i' } }, { email: { $regex: esc(q.q), $options: 'i' } }];
+      f = req.user.isDemo ? { _id: req.user._id, $or: searchOr } : { $or: searchOr };
+    }
     const [items, total] = await Promise.all([User.find(f).sort({ createdAt: -1 }).skip((q.page - 1) * q.limit).limit(q.limit).lean(), User.countDocuments(f)]);
     const counts = await Brief.aggregate([{ $match: { userId: { $in: items.map((u) => u._id) } } }, { $group: { _id: '$userId', c: { $sum: 1 } } }]);
     const cm = Object.fromEntries(counts.map((c) => [String(c._id), c.c]));
     res.json({
-      items: items.map((u) => ({ id: u._id, name: u.name, email: u.email, role: u.role, isActive: u.isActive, createdAt: u.createdAt, lastLoginAt: u.lastLoginAt, briefCount: cm[String(u._id)] || 0 })),
+      items: items.map((u) => {
+        const masked = maskUser(u, req.user);
+        return { id: u._id, name: masked.name, email: masked.email, role: u.role, isActive: u.isActive, createdAt: u.createdAt, lastLoginAt: u.lastLoginAt, briefCount: cm[String(u._id)] || 0 };
+      }),
       page: q.page, limit: q.limit, total,
     });
   }),
@@ -169,8 +189,11 @@ r.put(
 );
 
 /* ---------- logs ---------- */
-function logRow(l) {
-  const who = l.userId?.name || (l.userId ? 'User' : 'Guest');
+function logRow(l, viewer) {
+  let who = 'Guest';
+  if (l.userId) {
+    who = l.userId.name ? maskUser(l.userId, viewer).name : 'User';
+  }
   const event = l.result === 'ok' ? 'Analysis completed' : l.result === 'blocked' ? 'Analysis blocked' : 'Analysis failed';
   return {
     id: l._id, event, user: who, result: l.result, errorCode: l.errorCode || null, latencyMs: l.latencyMs, inputLength: l.inputLength, model: l.model, saved: l.saved, createdAt: l.createdAt,
@@ -193,7 +216,7 @@ r.get(
       if (q.to) f.createdAt.$lte = new Date(new Date(q.to).getTime() + 86400_000 - 1);
     }
     if (q.format === 'csv') {
-      const rows = (await AnalysisLog.find(f).sort({ createdAt: -1 }).limit(5000).populate('userId', 'name').lean()).map(logRow);
+      const rows = (await AnalysisLog.find(f).sort({ createdAt: -1 }).limit(5000).populate('userId', 'name').lean()).map((l) => logRow(l, req.user));
       const head = ['time', 'user', 'result', 'latencyMs', 'inputLength', 'errorCode', 'model'];
       const csv = [head.join(','), ...rows.map((x) => [x.createdAt.toISOString(), x.user, x.result, x.latencyMs, x.inputLength, x.errorCode || '', x.model || ''].map((v) => `"${String(v).replace(/"/g, '""')}"`).join(','))].join('\n');
       res.type('text/csv').attachment('analysis-logs.csv').send(csv);
@@ -203,7 +226,7 @@ r.get(
       AnalysisLog.find(f).sort({ createdAt: -1 }).skip((q.page - 1) * q.limit).limit(q.limit).populate('userId', 'name').lean(),
       AnalysisLog.countDocuments(f),
     ]);
-    res.json({ items: items.map(logRow), page: q.page, limit: q.limit, total });
+    res.json({ items: items.map((l) => logRow(l, req.user)), page: q.page, limit: q.limit, total });
   }),
 );
 

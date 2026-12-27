@@ -19,10 +19,16 @@ const publicUser = (u) => ({
   name: u.name,
   email: u.email,
   role: u.role,
+  isDemo: !!u.isDemo,
   isActive: u.isActive,
   createdAt: u.createdAt,
   lastLoginAt: u.lastLoginAt,
 });
+
+const blockDemo = (req, _res, next) => {
+  if (req.user?.isDemo) return next(new AppError(403, 'DEMO_READ_ONLY', 'Read-only in the demo account'));
+  next();
+};
 
 r.post(
   '/register',
@@ -62,6 +68,7 @@ r.get('/me', requireAuth, (req, res) => res.json({ user: publicUser(req.user) })
 r.patch(
   '/me',
   requireAuth,
+  blockDemo,
   wrap(async (req, res) => {
     const d = parse(z.object({ name: z.string().trim().min(2, 'Enter your name.').max(60) }), req.body);
     req.user.name = d.name;
@@ -73,6 +80,7 @@ r.patch(
 r.patch(
   '/password',
   requireAuth,
+  blockDemo,
   wrap(async (req, res) => {
     const d = parse(z.object({ currentPassword: z.string().min(1, 'Enter your current password.'), newPassword: password }), req.body);
     const u = await User.findById(req.user._id).select('+passwordHash');
@@ -86,6 +94,7 @@ r.patch(
 r.delete(
   '/me',
   requireAuth,
+  blockDemo,
   wrap(async (req, res) => {
     const d = parse(z.object({ password: z.string().min(1, 'Enter your password.') }), req.body);
     const u = await User.findById(req.user._id).select('+passwordHash');

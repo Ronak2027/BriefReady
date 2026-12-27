@@ -187,6 +187,7 @@ r.delete('/:id', wrap(async (req, res) => {
 }));
 
 r.delete('/', wrap(async (req, res) => {
+  if (req.user.isDemo) throw new AppError(403, 'DEMO_READ_ONLY', 'Read-only in the demo account');
   await Brief.deleteMany({ userId: req.user._id });
   res.status(204).end();
 }));

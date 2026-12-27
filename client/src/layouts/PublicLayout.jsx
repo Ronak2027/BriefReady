@@ -18,7 +18,7 @@ export function PublicNav() {
         <div className="hidden items-center gap-3 md:flex">
           {user ? <Button as={Link} to="/dashboard">Open Dashboard</Button> : (<>
             <Link to="/login" className="px-2 text-[13px] font-medium text-muted hover:text-ink">Login</Link>
-            <Button as={Link} to="/register">Get Started</Button>
+            <Button as={Link} to="/guest">Get Started</Button>
           </>)}
         </div>
         <button className="icon-btn md:hidden" onClick={() => setOpen(!open)} aria-label="Toggle menu">{open ? <X className="h-5 w-5" /> : <MenuIcon className="h-5 w-5" />}</button>
@@ -27,7 +27,7 @@ export function PublicNav() {
         <div className="space-y-1 border-t border-line bg-white px-5 py-3 md:hidden">
           {links.map(([l, h]) => <a key={l} href={h} onClick={() => setOpen(false)} className="block rounded-lg px-3 py-3 text-sm font-medium text-muted hover:bg-soft">{l}</a>)}
           <div className="flex gap-2 pt-2">
-            {user ? <Button as={Link} to="/dashboard" className="flex-1">Open Dashboard</Button> : (<><Button as={Link} to="/login" variant="secondary" className="flex-1">Login</Button><Button as={Link} to="/register" className="flex-1">Get Started</Button></>)}
+            {user ? <Button as={Link} to="/dashboard" className="flex-1">Open Dashboard</Button> : (<><Button as={Link} to="/login" variant="secondary" className="flex-1">Login</Button><Button as={Link} to="/guest" className="flex-1">Get Started</Button></>)}
           </div>
         </div>
       )}

@@ -32,5 +32,31 @@ if (env.seedAdminEmail && env.seedAdminPassword) {
     console.log(`Admin created: ${email}`);
   } else console.log('Admin already exists');
 }
+
+if (env.seedDemoEmail && env.seedDemoPassword) {
+  const demoEmail = env.seedDemoEmail.toLowerCase().trim();
+  const existing = await User.findOne({ email: demoEmail });
+  if (existing) {
+    if (!existing.isDemo) {
+      console.error(`Refusing to overwrite non-demo user with demo email: ${demoEmail}`);
+      await mongoose.disconnect();
+      process.exit(1);
+    }
+    existing.passwordHash = await bcrypt.hash(env.seedDemoPassword, 12);
+    existing.role = 'admin';
+    existing.isActive = true;
+    await existing.save();
+    console.log(`Demo admin password updated: ${demoEmail}`);
+  } else {
+    await User.create({
+      name: 'Demo Judge',
+      email: demoEmail,
+      role: 'admin',
+      isDemo: true,
+      passwordHash: await bcrypt.hash(env.seedDemoPassword, 12),
+    });
+    console.log(`Demo admin created: ${demoEmail}`);
+  }
+}
 console.log('Seed complete');
 await mongoose.disconnect();

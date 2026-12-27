@@ -77,7 +77,7 @@ export default function Landing() {
             <h1 className="mt-5 text-4xl font-bold leading-[1.1] tracking-tight sm:text-[46px]">Turn unclear requests into <span className="text-brand">clear project briefs.</span></h1>
             <p className="mt-5 max-w-lg text-base leading-relaxed text-muted">Stop guessing what clients mean. BriefReady extracts requirements, identifies missing details and helps you ask the right questions before work begins.</p>
             <div className="mt-8 flex flex-wrap gap-3">
-              <Button as={Link} to="/register" className="h-11 px-5">Create Your First Brief <ArrowRight className="h-4 w-4" /></Button>
+              <Button as={Link} to="/guest" className="h-11 px-5">Create Your First Brief <ArrowRight className="h-4 w-4" /></Button>
               <Button as="a" href="#how-it-works" variant="secondary" className="h-11 px-5">See How It Works</Button>
             </div>
             <ul className="mt-8 flex flex-wrap gap-x-6 gap-y-2 text-[13px] text-muted">
@@ -134,7 +134,7 @@ export default function Landing() {
           <div className="mx-auto max-w-2xl px-5">
             <div className="mb-6 flex justify-center"><Logo dark /></div>
             <h2 className="text-3xl font-bold tracking-tight text-white">Start every project with clarity.</h2>
-            <Button as={Link} to="/register" className="mt-8 h-11 px-6">Get Started for Free</Button>
+            <Button as={Link} to="/guest" className="mt-8 h-11 px-6">Get Started for Free</Button>
           </div>
         </section>
       </main>

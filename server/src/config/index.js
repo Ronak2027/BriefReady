@@ -19,6 +19,8 @@ export const env = {
   clientOrigin: process.env.CLIENT_ORIGIN || 'http://localhost:5173',
   seedAdminEmail: process.env.SEED_ADMIN_EMAIL,
   seedAdminPassword: process.env.SEED_ADMIN_PASSWORD,
+  seedDemoEmail: process.env.SEED_DEMO_EMAIL,
+  seedDemoPassword: process.env.SEED_DEMO_PASSWORD,
 };
 
 export const FIELD_KEYS = ['deliverable', 'style', 'deadline', 'pages', 'features', 'content', 'responsibilities', 'done'];
