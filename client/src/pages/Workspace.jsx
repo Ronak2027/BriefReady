@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { Component, useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import toast from 'react-hot-toast';
 import { ArrowLeft, Check, Copy, Download, FileText, MoreHorizontal, Pencil, Save, Trash2, Info, CopyPlus, Loader2 } from 'lucide-react';
@@ -6,24 +6,18 @@ import { api, errMsg, isCancel } from '../lib/api';
 import { useAuth } from '../context/Auth';
 import { Button, BriefStatusBadge, ConfirmDialog, ErrorState, Logo, Menu, Modal } from '../components/ui';
 import { AnalysisOverview, BriefFieldCard, CompletenessChecklist, InputPanel, LoadingResult, QuestionsPanel, RequestViewer, MAX_CHARS } from '../components/workspace';
-import { briefToText, copyText, cx, countsOf, download, FIELD_KEYS } from '../lib/utils';
-
-const GUEST_STORAGE_KEY = 'briefready.guest.v1';
+import { briefToText, copyText, cx, countsOf, download, FIELD_KEYS, GUEST_STORAGE_KEY, parseGuestState } from '../lib/utils';
 
 function readGuestState() {
   try {
     const raw = window.sessionStorage.getItem(GUEST_STORAGE_KEY);
     if (!raw) return null;
-    const parsed = JSON.parse(raw);
-    if (!parsed || typeof parsed !== 'object') return null;
-    const hasValidData = parsed.data && Array.isArray(parsed.data.fields) && Array.isArray(parsed.data.questions);
-    return {
-      text: typeof parsed.text === 'string' ? parsed.text : '',
-      data: hasValidData ? parsed.data : null,
-      phase: hasValidData && parsed.phase === 'result' ? 'result' : parsed.phase === 'empty' ? 'empty' : 'input',
-      limitNote: typeof parsed.limitNote === 'number' ? parsed.limitNote : null,
-      dirty: !!parsed.dirty,
-    };
+    const parsed = parseGuestState(raw);
+    if (!parsed) {
+      window.sessionStorage.removeItem(GUEST_STORAGE_KEY);
+      return null;
+    }
+    return parsed;
   } catch {
     return null;
   }
@@ -45,6 +39,38 @@ function clearGuestState() {
   }
 }
 
+class WorkspaceErrorBoundary extends Component {
+  constructor(props) {
+    super(props);
+    this.state = { hasError: false };
+  }
+  static getDerivedStateFromError() {
+    return { hasError: true };
+  }
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="mx-auto max-w-lg px-4 py-16 text-center">
+          <div className="card p-8">
+            <h2 className="text-lg font-semibold text-ink">Something went wrong</h2>
+            <p className="mt-2 text-sm text-muted">We could not restore the previous workspace state.</p>
+            <Button
+              className="mt-5"
+              onClick={() => {
+                clearGuestState();
+                this.setState({ hasError: false });
+              }}
+            >
+              Start again
+            </Button>
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
 const statusOf = (fields) => { const c = countsOf(fields); return c.missing === 0 && c.unclear === 0 ? 'completed' : c.confirmed === 0 ? 'draft' : 'needs_review'; };
 
 function GuestHeader() {
@@ -58,7 +84,15 @@ function GuestHeader() {
   );
 }
 
-export default function Workspace({ guest = false }) {
+export default function Workspace(props) {
+  return (
+    <WorkspaceErrorBoundary>
+      <WorkspaceInner {...props} />
+    </WorkspaceErrorBoundary>
+  );
+}
+
+function WorkspaceInner({ guest = false }) {
   const { id: routeId } = useParams();
   const id = guest ? null : routeId;
   const nav = useNavigate();

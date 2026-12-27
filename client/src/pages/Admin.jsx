@@ -65,7 +65,7 @@ function Overview() {
 }
 
 /* ---------------- Users ---------------- */
-function Users() {
+function Users({ readOnly = false }) {
   const { user: me } = useAuth();
   const [q, setQ] = useState('');
   const [page, setPage] = useState(1);
@@ -105,8 +105,8 @@ function Users() {
                   <td className="td text-muted">{u.briefCount}</td>
                   <td className="td whitespace-nowrap text-muted">{fmtDate(u.createdAt)}</td>
                   <td className="td"><div className="flex justify-end">
-                    <button className="icon-btn" title="Change role or status" aria-label={`Change ${u.name}`} disabled={u.id === me.id} onClick={() => { setEdit(u); setForm({ role: u.role, isActive: u.isActive }); }}><UserCog className="h-4 w-4" /></button>
-                    <button className="icon-btn hover:!bg-bad-tint hover:!text-bad" title="Delete user" aria-label={`Delete ${u.name}`} disabled={u.id === me.id} onClick={() => setDel(u)}><Trash2 className="h-4 w-4" /></button>
+                    <button className="icon-btn" title="Change role or status" aria-label={`Change ${u.name}`} disabled={readOnly || u.id === me.id} onClick={() => { setEdit(u); setForm({ role: u.role, isActive: u.isActive }); }}><UserCog className="h-4 w-4" /></button>
+                    <button className="icon-btn hover:!bg-bad-tint hover:!text-bad" title="Delete user" aria-label={`Delete ${u.name}`} disabled={readOnly || u.id === me.id} onClick={() => setDel(u)}><Trash2 className="h-4 w-4" /></button>
                   </div></td>
                 </tr>
               ))}
@@ -127,7 +127,7 @@ function Users() {
 }
 
 /* ---------------- generic CRUD tab (terms, samples) ---------------- */
-function CrudTab({ kind, title, subtitle, addLabel, columns, blank, renderForm, validate, noun, rowName }) {
+function CrudTab({ kind, title, subtitle, addLabel, columns, blank, renderForm, validate, noun, rowName, readOnly = false }) {
   const [items, setItems] = useState(null);
   const [err, setErr] = useState('');
   const [edit, setEdit] = useState(null); // {id?, ...}
@@ -157,18 +157,18 @@ function CrudTab({ kind, title, subtitle, addLabel, columns, blank, renderForm, 
   };
 
   return (
-    <Card title={title} subtitle={subtitle} bodyClass="p-0" action={<Button size="sm" icon={Plus} onClick={() => { setErrs({}); setEdit({ ...blank }); }}>{addLabel}</Button>}>
-      {err ? <ErrorState message={err} onRetry={load} /> : !items ? <div className="space-y-3 p-5"><Skeleton className="h-10" /><Skeleton className="h-10" /></div> : items.length === 0 ? <EmptyState icon={BookText} title={`No ${noun.toLowerCase()}s yet`} action={<Button icon={Plus} onClick={() => { setErrs({}); setEdit({ ...blank }); }}>{addLabel}</Button>} /> : (
+    <Card title={title} subtitle={subtitle} bodyClass="p-0" action={<Button size="sm" icon={Plus} disabled={readOnly} onClick={() => { setErrs({}); setEdit({ ...blank }); }}>{addLabel}</Button>}>
+      {err ? <ErrorState message={err} onRetry={load} /> : !items ? <div className="space-y-3 p-5"><Skeleton className="h-10" /><Skeleton className="h-10" /></div> : items.length === 0 ? <EmptyState icon={BookText} title={`No ${noun.toLowerCase()}s yet`} action={<Button icon={Plus} disabled={readOnly} onClick={() => { setErrs({}); setEdit({ ...blank }); }}>{addLabel}</Button>} /> : (
         <Table>
           <thead><tr className="border-b border-line bg-page">{columns.map((c) => <th key={c.label} className="th">{c.label}</th>)}<th className="th">Status</th><th className="th text-right">Actions</th></tr></thead>
           <tbody>
             {items.map((it) => (
               <tr key={it._id} className="border-b border-line last:border-0 hover:bg-page">
                 {columns.map((c) => <td key={c.label} className={cx('td', c.cls)}>{c.render(it)}</td>)}
-                <td className="td"><Switch checked={it.isActive} onChange={(v) => toggle(it, v)} label={`${it.isActive ? 'Disable' : 'Enable'} ${rowName(it)}`} /></td>
+                <td className="td"><Switch checked={it.isActive} disabled={readOnly} onChange={(v) => toggle(it, v)} label={`${it.isActive ? 'Disable' : 'Enable'} ${rowName(it)}`} /></td>
                 <td className="td"><div className="flex justify-end">
-                  <button className="icon-btn" title="Edit" aria-label={`Edit ${rowName(it)}`} onClick={() => { setErrs({}); setEdit({ ...it }); }}><Pencil className="h-4 w-4" /></button>
-                  <button className="icon-btn hover:!bg-bad-tint hover:!text-bad" title="Delete" aria-label={`Delete ${rowName(it)}`} onClick={() => setDel(it)}><Trash2 className="h-4 w-4" /></button>
+                  <button className="icon-btn" title="Edit" aria-label={`Edit ${rowName(it)}`} disabled={readOnly} onClick={() => { setErrs({}); setEdit({ ...it }); }}><Pencil className="h-4 w-4" /></button>
+                  <button className="icon-btn hover:!bg-bad-tint hover:!text-bad" title="Delete" aria-label={`Delete ${rowName(it)}`} disabled={readOnly} onClick={() => setDel(it)}><Trash2 className="h-4 w-4" /></button>
                 </div></td>
               </tr>
             ))}
@@ -185,8 +185,8 @@ function CrudTab({ kind, title, subtitle, addLabel, columns, blank, renderForm, 
 }
 
 const riskTone = { high: 'bad', medium: 'warn', low: 'slate' };
-const Terms = () => (
-  <CrudTab kind="lexicon" noun="Vague term" title="Vague Terms Management" subtitle="Manage words and phrases that may indicate unclear client requirements." addLabel="Add Vague Term"
+const Terms = ({ readOnly }) => (
+  <CrudTab kind="lexicon" noun="Vague term" readOnly={readOnly} title="Vague Terms Management" subtitle="Manage words and phrases that may indicate unclear client requirements." addLabel="Add Vague Term"
     blank={{ term: '', category: 'style', risk: 'medium', hint: '', isActive: true }} rowName={(t) => t.term}
     columns={[{ label: 'Term', render: (t) => <span className="font-mono text-[13px] font-medium">{t.term}</span> }, { label: 'Category', render: (t) => <Pill>{t.category}</Pill> }, { label: 'Risk Level', render: (t) => <Pill tone={riskTone[t.risk]}>{t.risk}</Pill> }]}
     validate={(t) => (t.term.trim().length < 2 ? { term: 'Enter at least 2 characters.' } : {})}
@@ -200,8 +200,8 @@ const Terms = () => (
     </>)} />
 );
 
-const Samples = () => (
-  <CrudTab kind="samples" noun="Sample" title="Sample Requests" subtitle="Example client requests shown in the “Try a sample” menu." addLabel="Add Sample"
+const Samples = ({ readOnly }) => (
+  <CrudTab kind="samples" noun="Sample" readOnly={readOnly} title="Sample Requests" subtitle="Example client requests shown in the “Try a sample” menu." addLabel="Add Sample"
     blank={{ title: '', category: 'General', text: '', isActive: true }} rowName={(s) => s.title}
     columns={[{ label: 'Sample name', render: (s) => <span className="font-medium">{s.title}</span> }, { label: 'Category', render: (s) => <Pill>{s.category}</Pill> }, { label: 'Preview', cls: 'max-w-[260px] truncate text-muted', render: (s) => s.text }]}
     validate={(s) => ({ ...(!s.title.trim() ? { title: 'Enter a name.' } : {}), ...(!s.text.trim() ? { text: 'Enter the request text.' } : {}) })}
@@ -213,7 +213,7 @@ const Samples = () => (
 );
 
 /* ---------------- Risk weights ---------------- */
-function Weights() {
+function Weights({ readOnly = false }) {
   const [s, setS] = useState(null);
   const [defaults, setDefaults] = useState(null);
   const [err, setErr] = useState('');
@@ -265,8 +265,8 @@ function Weights() {
         </div>
       </Card>
       <div className="flex flex-wrap justify-end gap-2">
-        <Button variant="secondary" onClick={() => { setS({ ...defaults }); setErrs({}); toast('Defaults loaded - press Save to apply.', { icon: 'ℹ️' }); }}>Reset to defaults</Button>
-        <Button loading={busy} onClick={save}>Save settings</Button>
+        <Button variant="secondary" disabled={readOnly} onClick={() => { setS({ ...defaults }); setErrs({}); toast('Defaults loaded - press Save to apply.', { icon: 'ℹ️' }); }}>Reset to defaults</Button>
+        <Button loading={busy} disabled={readOnly} onClick={save}>Save settings</Button>
       </div>
     </div>
   );
@@ -319,6 +319,7 @@ export default function Admin() {
   const { user } = useAuth();
   const [tab, setTab] = useState('overview');
   if (user?.role !== 'admin') return <Navigate to="/dashboard" replace />;
+  const readOnly = !!user?.isDemo;
   const tabs = [
     { id: 'overview', label: 'Overview', icon: LayoutGrid }, { id: 'users', label: 'Users', icon: UsersIcon }, { id: 'terms', label: 'Vague Terms', icon: AlertTriangle },
     { id: 'weights', label: 'Risk Weights', icon: Sliders }, { id: 'samples', label: 'Samples', icon: FlaskConical }, { id: 'logs', label: 'Logs', icon: ScrollText },
@@ -326,8 +327,13 @@ export default function Admin() {
   return (
     <>
       <PageHeader title="Admin Console" subtitle="Manage users, analysis settings and application data." />
+      {readOnly && (
+        <div role="status" className="mb-5 rounded-lg border border-amber-200 bg-warn-tint px-4 py-3 text-[13px] font-medium text-warn-ink">
+          Shared demo account - admin pages are read-only
+        </div>
+      )}
       <div className="mb-5"><Tabs tabs={tabs} value={tab} onChange={setTab} /></div>
-      {tab === 'overview' ? <Overview /> : tab === 'users' ? <Users /> : tab === 'terms' ? <Terms /> : tab === 'weights' ? <Weights /> : tab === 'samples' ? <Samples /> : <Logs />}
+      {tab === 'overview' ? <Overview /> : tab === 'users' ? <Users readOnly={readOnly} /> : tab === 'terms' ? <Terms readOnly={readOnly} /> : tab === 'weights' ? <Weights readOnly={readOnly} /> : tab === 'samples' ? <Samples readOnly={readOnly} /> : <Logs />}
     </>
   );
 }

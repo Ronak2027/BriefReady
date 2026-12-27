@@ -4,7 +4,7 @@ import { env, FIELD_KEYS } from '../config/index.js';
 import { AppError } from '../utils/index.js';
 
 /* The only module that reads GEMINI_API_KEY. */
-const ai = new GoogleGenAI({ apiKey: env.geminiKey });
+export const ai = new GoogleGenAI({ apiKey: env.geminiKey });
 
 export const briefSchema = {
   type: 'object',

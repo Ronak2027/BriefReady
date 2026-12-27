@@ -85,3 +85,64 @@ export function download(filename, text, type = 'text/markdown') {
 }
 
 export const cx = (...c) => c.filter(Boolean).join(' ');
+
+export const GUEST_STORAGE_KEY = 'briefready.guest.v1';
+const VALID_STATUSES = new Set(['confirmed', 'unclear', 'missing']);
+const VALID_KEYS = new Set(FIELD_KEYS);
+
+export function parseGuestState(raw) {
+  if (!raw || typeof raw !== 'string') return null;
+  try {
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    const text = typeof parsed.text === 'string' ? parsed.text : '';
+    let data = null;
+    if (parsed.data !== null && parsed.data !== undefined) {
+      const d = parsed.data;
+      const fieldsOk =
+        d &&
+        typeof d === 'object' &&
+        typeof d.requestText === 'string' &&
+        Array.isArray(d.fields) &&
+        d.fields.length === FIELD_KEYS.length &&
+        d.fields.every(
+          (f) =>
+            f &&
+            typeof f === 'object' &&
+            VALID_KEYS.has(f.key) &&
+            VALID_STATUSES.has(f.status) &&
+            typeof f.value === 'string' &&
+            (f.quote === null || f.quote === undefined || typeof f.quote === 'string') &&
+            (f.vagueTerms === undefined || (Array.isArray(f.vagueTerms) && f.vagueTerms.every((t) => typeof t === 'string'))),
+        );
+      const questionsOk =
+        fieldsOk &&
+        Array.isArray(d.questions) &&
+        d.questions.every(
+          (q) =>
+            q &&
+            typeof q === 'object' &&
+            VALID_KEYS.has(q.key) &&
+            typeof q.text === 'string' &&
+            (q.resolved === undefined || typeof q.resolved === 'boolean'),
+        );
+      const spansOk =
+        questionsOk &&
+        (d.vagueSpans === undefined ||
+          (Array.isArray(d.vagueSpans) &&
+            d.vagueSpans.every((s) => s && typeof s === 'object' && typeof s.term === 'string' && typeof s.start === 'number' && typeof s.end === 'number')));
+      if (!spansOk) return null;
+      data = d;
+    }
+    const phase = data && parsed.phase === 'result' ? 'result' : parsed.phase === 'empty' ? 'empty' : 'input';
+    return {
+      text,
+      data,
+      phase,
+      limitNote: typeof parsed.limitNote === 'number' ? parsed.limitNote : null,
+      dirty: !!parsed.dirty,
+    };
+  } catch {
+    return null;
+  }
+}

@@ -25,23 +25,34 @@ r.post(
     const user = req.user;
     const ipHash = hashIp(clientIp(req));
     const started = Date.now();
+    let disconnected = false;
+    res.on('close', () => {
+      if (!res.writableEnded) disconnected = true;
+    });
 
-    // our own limits: guests per hour (by hashed IP), users per day
-    const since = user ? new Date(new Date().setHours(0, 0, 0, 0)) : new Date(Date.now() - 3600_000);
-    const limit = user ? settings.userAnalysesPerDay : settings.guestAnalysesPerHour;
-    const used = await AnalysisLog.countDocuments(user ? { userId: user._id, result: 'ok', createdAt: { $gte: since } } : { userId: null, ipHash, result: 'ok', createdAt: { $gte: since } });
+    // guests and shared demo accounts use per-IP hourly limit; regular signed-in users use daily limit
+    const useIpHourly = !user || !!user.isDemo;
+    const since = useIpHourly ? new Date(Date.now() - 3600_000) : new Date(new Date().setHours(0, 0, 0, 0));
+    const limit = useIpHourly ? settings.guestAnalysesPerHour : settings.userAnalysesPerDay;
+    const used = await AnalysisLog.countDocuments(
+      useIpHourly ? { ipHash, result: 'ok', createdAt: { $gte: since } } : { userId: user._id, result: 'ok', createdAt: { $gte: since } },
+    );
     if (used >= limit) {
       await AnalysisLog.create({ userId: user?._id ?? null, ipHash, result: 'blocked', errorCode: 'RATE_LIMITED', inputLength: d.text.length, model: MODEL });
-      throw new AppError(429, 'RATE_LIMITED', user ? "You have used today's analyses." : `Guests can analyze ${limit} requests per hour. Log in for more.`);
+      throw new AppError(429, 'RATE_LIMITED', user && !user.isDemo ? "You have used today's analyses." : `You can analyze up to ${limit} requests per hour from this network.`);
     }
 
     let result;
     try {
       result = await analyzeText(d.text);
     } catch (e) {
-      await AnalysisLog.create({ userId: user?._id ?? null, ipHash, result: 'error', errorCode: e.code || 'INTERNAL', latencyMs: Date.now() - started, inputLength: d.text.length, model: MODEL });
+      if (!disconnected) {
+        await AnalysisLog.create({ userId: user?._id ?? null, ipHash, result: 'error', errorCode: e.code || 'INTERNAL', latencyMs: Date.now() - started, inputLength: d.text.length, model: MODEL });
+      }
       throw e;
     }
+
+    if (disconnected) return;
 
     const empty = isEmptyBrief(result.fields);
     const title = d.title || buildBriefTitle(d.text, result.fields);

@@ -65,9 +65,10 @@ export function verifyQuote(text, quote) {
 /** Rules that can only LOWER a field status, never raise it. */
 const MONTHS = '(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)';
 const DATE_PATTERNS = [
-  /\b\d{4}-\d{1,2}-\d{1,2}\b/,
-  /\b\d{1,2}[\/.-]\d{1,2}[\/.-]\d{2,4}\b/,
-  new RegExp(`\\b\\d{1,2}(?:st|nd|rd|th)?\\s+${MONTHS}(?:,?\\s+\\d{2,4})?\\b`, 'i'),
+  /\b(?:19|20)\d{2}[-/](?:0?[1-9]|1[0-2])[-/](?:0?[1-9]|[12]\d|3[01])\b/,
+  /\b(?:0?[1-9]|[12]\d|3[01])[/-](?:0?[1-9]|1[0-2])[/-](?:19|20)?\d{2}\b/,
+  /\b(?:0?[1-9]|[12]\d|3[01])\.(?:0?[1-9]|1[0-2])\.(?:19|20)\d{2}\b/,
+  new RegExp(`\\b\\d{1,2}(?:st|nd|rd|th)?\\s+(?:of\\s+)?${MONTHS}(?:,?\\s+\\d{2,4})?\\b`, 'i'),
   new RegExp(`\\b${MONTHS}\\s+\\d{1,2}(?:st|nd|rd|th)?(?:,?\\s+\\d{2,4})?\\b`, 'i'),
 ];
 
@@ -78,15 +79,21 @@ function hasRealCalendarDate(text = '') {
 function hasUnspecifiedFeatureCategory(text = '') {
   for (const entry of FEATURE_CATEGORIES) {
     if (!entry.categoryPattern.test(text)) continue;
-    const hasProvider = entry.providers.some((p) => new RegExp(`\\b${esc(p)}\\b`, 'i').test(text));
+    const hasProvider =
+      entry.providers.some((p) => new RegExp(`\\b${esc(p)}\\b`, 'i').test(text)) ||
+      (entry.caseSensitiveProviders || []).some((p) => new RegExp(`\\b${esc(p)}\\b`).test(text));
     if (!hasProvider) return true;
   }
   return false;
 }
 
 function hasCountedOrMultiplePages(text = '') {
-  if (/\b(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|fifteen|twenty)\s*(?:\+\s*)?(?:pages?|screens?|views?|tabs?)\b/i.test(text)) {
+  if (/\b(?:\d+|one|single|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|fifteen|twenty)[\s-]+(?:pages?|page|screens?|screen|views?|view|tabs?)\b/i.test(text)) {
     return true;
+  }
+  // A singular "page" without a count or list (e.g. "a clean, modern page") is not multiple pages
+  if (/\bpage\b/i.test(text) && !/\bpages\b/i.test(text) && !/\band\b/i.test(text)) {
+    return false;
   }
   const cleaned = text
     .replace(/\b(?:some|a\s+few|few|several|multiple|standard|basic|main|key|core|other)\s+(?:pages?|screens?|views?)\b/gi, '')
@@ -186,8 +193,9 @@ export function buildBriefTitle(text, fields, maxLen = 60) {
     const lines = String(text || '')
       .split(/\r?\n/)
       .map((l) => l.trim())
-      .filter((l) => l && !/^(from|date|to|cc|bcc|sent)\s*:/i.test(l));
-    const joined = lines.join(' ').replace(/\s+/g, ' ').trim();
+      .filter((l) => l && !/^(from|date|to|cc|bcc|sent|subject)\s*:/i.test(l));
+    let joined = lines.join(' ').replace(/\s+/g, ' ').trim();
+    joined = joined.replace(/^(?:(?:hi|hello|hey|dear(?:\s+team|\s+all)?|good\s+(?:morning|afternoon|evening))[\s,!.]*)+/i, '').trim();
     const sentMatch = joined.match(/^(.+?[.!?])(?:\s|$)/);
     candidate = sentMatch ? sentMatch[1].trim() : joined;
   }

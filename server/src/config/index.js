@@ -40,8 +40,8 @@ export const DEFAULT_SETTINGS = {
   fieldWeights: { deliverable: 1.0, deadline: 0.9, done: 0.9, features: 0.8, content: 0.7, pages: 0.6, responsibilities: 0.6, style: 0.4 },
   statusFactors: { missing: 1, unclear: 0.8 },
   maxChars: 5000,
-  guestAnalysesPerHour: 3,
-  userAnalysesPerDay: 20,
+  guestAnalysesPerHour: 30,
+  userAnalysesPerDay: 100,
   minQuestions: 5,
   maxQuestions: 7,
 };
@@ -49,7 +49,7 @@ export const DEFAULT_SETTINGS = {
 export const FEATURE_CATEGORIES = [
   {
     category: 'payment',
-    categoryPattern: /\b(payments?|payment\s+gateway|payment\s+integration|checkout|billing)\b/i,
+    categoryPattern: /\b(payments?|payment\s+gateway|payment\s+integration|checkout)\b|\bbilling\s+(?:system|integration|portal)\b/i,
     providers: ['razorpay', 'stripe', 'paypal', 'phonepe', 'paytm', 'cash on delivery', 'cod', 'upi', 'square', 'braintree', 'adyen', 'mollie', 'payu', 'cashfree'],
   },
   {
@@ -59,18 +59,20 @@ export const FEATURE_CATEGORIES = [
   },
   {
     category: 'shipping',
-    categoryPattern: /\b(shipping|delivery\s+integration|courier|logistics|shipment\s+tracking)\b/i,
-    providers: ['shiprocket', 'delhivery', 'fedex', 'ups', 'dhl', 'usps', 'blue dart', 'bluedart', 'aramex', 'dtdc'],
+    categoryPattern: /\b(shipping\s+integration|shipping\s+provider|shipping\s+api|courier\s+integration|logistics\s+integration|shipment\s+tracking)\b/i,
+    providers: ['shiprocket', 'delhivery', 'fedex', 'dhl', 'usps', 'blue dart', 'bluedart', 'aramex', 'dtdc'],
+    caseSensitiveProviders: ['UPS'],
   },
   {
     category: 'analytics',
-    categoryPattern: /\b(analytics|tracking|metrics|telemetry)\b/i,
+    categoryPattern: /\b(analytics|web\s+tracking|event\s+tracking|telemetry)\b/i,
     providers: ['google analytics', 'ga4', 'mixpanel', 'amplitude', 'posthog', 'plausible', 'segment', 'hotjar', 'matomo'],
   },
   {
     category: 'email',
-    categoryPattern: /\b(email\s+service|email\s+notifications?|transactional\s+email|newsletter|email\s+integration)\b/i,
-    providers: ['sendgrid', 'mailgun', 'postmark', 'resend', 'amazon ses', 'ses', 'mailchimp', 'klaviyo', 'brevo', 'smtp'],
+    categoryPattern: /\b(email\s+service|email\s+notifications?|transactional\s+email|email\s+integration)\b/i,
+    providers: ['sendgrid', 'mailgun', 'postmark', 'resend', 'amazon ses', 'mailchimp', 'klaviyo', 'brevo', 'smtp'],
+    caseSensitiveProviders: ['SES'],
   },
   {
     category: 'sms',

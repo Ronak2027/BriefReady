@@ -5,6 +5,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 const { verifyQuote, verifyFields, rankQuestions, scanVague, applyStatusRules, isEmptyBrief, buildBriefTitle } = await import('../src/services/core.js');
 const { DEFAULT_SETTINGS, FIELD_LABELS, FIELD_KEYS } = await import('../src/config/index.js');
+const { parseGuestState } = await import('../../client/src/lib/utils.js');
 
 const text = 'I need a “modern”  e-commerce website\nquickly.';
 
@@ -119,4 +120,65 @@ test('Gap 4 applyStatusRules handles edge-case phrases without false positives o
 
   assert.equal(applyStatusRules({ key: 'pages', status: 'confirmed', value: 'Home and about pages', quote: 'home and about pages' }).status, 'confirmed');
   assert.equal(applyStatusRules({ key: 'pages', status: 'confirmed', value: 'A few pages', quote: 'a few pages' }).status, 'unclear');
+});
+
+test('Review 2 status rules handle counted single/hyphenated pages, ordinal dates, version numbers, and feature false positives', () => {
+  assert.equal(applyStatusRules({ key: 'pages', status: 'confirmed', value: '5-page website', quote: '5-page website' }).status, 'confirmed');
+  assert.equal(applyStatusRules({ key: 'pages', status: 'confirmed', value: 'One-page site', quote: 'one-page site' }).status, 'confirmed');
+  assert.equal(applyStatusRules({ key: 'pages', status: 'confirmed', value: 'Single page site', quote: 'single page site' }).status, 'confirmed');
+  assert.equal(applyStatusRules({ key: 'pages', status: 'confirmed', value: 'A clean, modern page', quote: 'a clean, modern page' }).status, 'unclear');
+
+  assert.equal(applyStatusRules({ key: 'deadline', status: 'confirmed', value: '25th of December', quote: '25th of December' }).status, 'confirmed');
+  assert.equal(applyStatusRules({ key: 'deadline', status: 'confirmed', value: '2nd of January 2027', quote: '2nd of January 2027' }).status, 'confirmed');
+  assert.equal(applyStatusRules({ key: 'deadline', status: 'confirmed', value: 'version 1.2.10 soon', quote: 'version 1.2.10 soon' }).status, 'unclear');
+
+  for (const okFeat of ['order tracking', 'shipping address', 'billing address', 'sales metrics', 'newsletter signup form', 'ship via UPS', 'email service via SES']) {
+    assert.equal(applyStatusRules({ key: 'features', status: 'confirmed', value: okFeat, quote: okFeat }).status, 'confirmed', `Expected "${okFeat}" to stay confirmed`);
+  }
+  for (const badFeat of ['payment integration', 'shipping integration', 'analytics', 'shipping integration with ups', 'email service ses']) {
+    assert.equal(applyStatusRules({ key: 'features', status: 'confirmed', value: badFeat, quote: badFeat }).status, 'unclear', `Expected "${badFeat}" to be unclear`);
+  }
+});
+
+test('Review 4 parseGuestState rejects corrupt or incomplete sessionStorage data and accepts valid state', () => {
+  assert.equal(parseGuestState('{not json'), null);
+  assert.equal(parseGuestState('[]'), null);
+  assert.equal(parseGuestState(JSON.stringify({ text: 'hi', phase: 'result', data: { fields: [] } })), null);
+  assert.equal(
+    parseGuestState(
+      JSON.stringify({
+        text: 'hi',
+        phase: 'result',
+        data: {
+          requestText: 'hi',
+          fields: FIELD_KEYS.map((key) => ({ key, status: 'bad_status', value: '' })),
+          questions: [],
+        },
+      }),
+    ),
+    null,
+  );
+
+  const valid = parseGuestState(
+    JSON.stringify({
+      text: 'Build a site',
+      phase: 'result',
+      dirty: true,
+      limitNote: 29,
+      data: {
+        requestText: 'Build a site',
+        fields: FIELD_KEYS.map((key) => ({ key, status: 'missing', value: '', quote: null, vagueTerms: [] })),
+        questions: [{ key: 'deliverable', text: 'What?', resolved: false }],
+      },
+    }),
+  );
+  assert.ok(valid);
+  assert.equal(valid.phase, 'result');
+  assert.equal(valid.limitNote, 29);
+});
+
+test('Review 5 buildBriefTitle skips greetings and Subject lines', () => {
+  const noDeliv = [{ key: 'deliverable', status: 'missing', value: '' }];
+  assert.equal(buildBriefTitle('Hi. I need a bakery website', noDeliv), 'I need a bakery website');
+  assert.equal(buildBriefTitle('Subject: Bakery\nHello,\nI need a bakery website.', noDeliv), 'I need a bakery website.');
 });
