@@ -491,7 +491,7 @@ function detectOnePageConflict(messages, fields) {
   let onePageHit = null;
   for (const f of fields) {
     for (const ev of f.evidence || []) {
-      if (ONE_PAGE_RE.test(ev.quote) && !ONE_PAGE_DOC_RE.test(ev.quote) && !historyEvs.some((he) => spansOverlap(ev, he))) {
+      if (ONE_PAGE_RE.test(ev.quote) && !ONE_PAGE_DOC_RE.test(ev.quote) && !ONE_PAGE_REJECT_RE.test(ev.quote) && !historyEvs.some((he) => spansOverlap(ev, he))) {
         onePageHit = ev;
         break;
       }
@@ -592,6 +592,7 @@ export function verifyConflicts(messages, modelConflicts = [], fields = [], exis
     const b = { messageId: mb.id, quote: hb.exact, start: hb.start, end: hb.end };
 
     if (ma.id === mb.id && spansOverlap(a, b)) return;
+    if (ONE_PAGE_REJECT_RE.test(a.quote) || ONE_PAGE_REJECT_RE.test(b.quote)) return;
     // Finding 1: compare against history by message and overlapping positions
     if (historyEvs.some((he) => spansOverlap(a, he)) || historyEvs.some((he) => spansOverlap(b, he))) return;
     if (isSameAsExisting({ a, b }) || isDuplicateInOut({ a, b })) return;
@@ -913,6 +914,36 @@ export function mergeReply(previousBrief, newResult, addedIds = [], settings = D
       keptConflicts.push(pc);
     } else {
       settledConflicts.push(pc);
+    }
+  }
+
+  // If a new client reply rejects one-page, ensure Pages has no "one-page" phrase or one-page evidence (for open, first, or second)
+  if (replyRejectsOnePage) {
+    const pf = fields.find((f) => f.key === 'pages');
+    if (pf && !pf.edited && (ONE_PAGE_RE.test(pf.value || '') || (pf.evidence || []).some((e) => ONE_PAGE_RE.test(e.quote || '') && !ONE_PAGE_REJECT_RE.test(e.quote || '')))) {
+      const removedEvs = (pf.evidence || []).filter((e) => ONE_PAGE_RE.test(e.quote || '') && !ONE_PAGE_REJECT_RE.test(e.quote || ''));
+      pf.evidence = (pf.evidence || []).filter((e) => !(ONE_PAGE_RE.test(e.quote || '') && !ONE_PAGE_REJECT_RE.test(e.quote || '')));
+      if (removedEvs.length && !(pf.history || []).some((h) => /one-page/i.test(h.value || ''))) {
+        pf.history = [...(pf.history || []), { value: pf.value || 'One-page site', status: pf.status, evidence: removedEvs }];
+      }
+      const cleaned = String(pf.value || '')
+        .replace(/\b(?:a\s+)?(?:simple\s+)?(?:one|single|1)[\s-]?page(?:\s+(?:site|website|app|layout))?\b/gi, '')
+        .replace(/^[\s,;:-]+|[\s,;:-]+$/g, '')
+        .replace(/\s*,\s*,+\s*/g, ', ')
+        .trim();
+      const newVal = cleaned || pf.evidence.map((e) => e.quote).join(', ');
+      const ruled = applyStatusRules({ ...pf, status: newVal ? 'confirmed' : 'missing', value: newVal, evidence: pf.evidence, quote: pf.evidence[0]?.quote || null });
+      pf.value = newVal;
+      pf.status = newVal ? ruled.status : 'missing';
+      pf.aiValue = pf.value;
+      pf.aiStatus = pf.status;
+      pf.quote = pf.evidence[0]?.quote || null;
+      pf.start = pf.evidence[0]?.start;
+      pf.end = pf.evidence[0]?.end;
+      if (!changedKeys.includes('pages')) {
+        changed++;
+        changedKeys.push('pages');
+      }
     }
   }
 

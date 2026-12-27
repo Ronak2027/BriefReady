@@ -309,7 +309,7 @@ test('Phase 4 review findings 1-9: overlap history, reply negation, dismissed pe
 
   const newConflictWithId = verifyConflicts(
     msgs2,
-    [{ fieldKeys: ['style'], explanation: 'Style clash', a: { messageId: 'm1', quote: 'We will send the photos' }, b: { messageId: 'm2', quote: 'not one page' }, question: 'Q?' }],
+    [{ fieldKeys: ['style'], explanation: 'Style clash', a: { messageId: 'm1', quote: 'We will send the photos' }, b: { messageId: 'm2', quote: 'multi-page website' }, question: 'Q?' }],
     fields2,
     dismissedOne,
   );
@@ -1101,6 +1101,104 @@ test('Freeze fix 3: recoverDeadlineFromMessages ignores negative, past, and cust
     [{ key: 'deadline', status: 'missing', value: '', evidence: [] }],
   );
   assert.equal(twoInOne.find((f) => f.key === 'deadline').status, 'unclear');
+});
+
+test('Post-freeze Fix 1: ONE_PAGE_REJECT_RE in detectOnePageConflict/model conflict is skipped, and reply rejecting one-page works for no choice, First, Second, and Undo', async (t) => {
+  const m1Text = 'I want a simple one-page site for my bakery. It should have a shop, a blog, and a separate gallery page.';
+  const m2Text = 'Please make it a multi-page website, not one page.';
+  const evOnePage = { messageId: 'm1', quote: 'a simple one-page site for my bakery', start: m1Text.indexOf('a simple one-page site for my bakery'), end: m1Text.indexOf('a simple one-page site for my bakery') + 36 };
+  const evGallery = { messageId: 'm1', quote: 'a separate gallery page', start: m1Text.indexOf('a separate gallery page'), end: m1Text.indexOf('a separate gallery page') + 23 };
+
+  // Model conflict quoting rejection phrase must be dropped, and detectOnePageConflict must not pick rejection quote
+  const msgs2 = [
+    { id: 'm1', order: 0, sender: 'Client', role: 'client', text: m1Text },
+    { id: 'm2', order: 1, sender: 'Client', role: 'client', text: m2Text },
+  ];
+  const fWithRejectEv = makeFields({
+    deliverable: { status: 'confirmed', value: 'Bakery website', evidence: [{ messageId: 'm2', quote: 'multi-page website, not one page', start: m2Text.indexOf('multi-page website, not one page'), end: m2Text.indexOf('multi-page website, not one page') + 32 }] },
+    pages: { status: 'unclear', value: 'gallery page', evidence: [evGallery] },
+  });
+  const modelRejectConflict = [{ fieldKeys: ['deliverable', 'pages'], explanation: 'Conflict', a: { messageId: 'm2', quote: 'multi-page website, not one page' }, b: evGallery, question: 'Q?' }];
+  assert.equal(verifyConflicts(msgs2, modelRejectConflict, fWithRejectEv).length, 0);
+
+  const mem = await MongoMemoryServer.create();
+  await mongoose.connect(mem.getUri());
+  const srv = app.listen(0);
+  const url = `http://127.0.0.1:${srv.address().port}`;
+  try {
+    const user = await User.create({ name: 'Test User', email: 'postfreeze@test.com', passwordHash: 'x' });
+    const cookie = `${COOKIE}=${signToken(user)}`;
+    t.mock.method(ai.models, 'generateContent', async () => ({
+      text: JSON.stringify({
+        fields: FIELD_KEYS.map((key) =>
+          key === 'deliverable'
+            ? { key, status: 'confirmed', value: 'Multi-page bakery website', evidence: [{ messageId: 'm2', quote: 'Please make it a multi-page website, not one page.' }], history: [], vagueTerms: [] }
+            : key === 'pages'
+              ? { key, status: 'unclear', value: 'gallery page', evidence: [evGallery], history: [], vagueTerms: [] }
+              : { key, status: 'missing', value: '', evidence: [], history: [], vagueTerms: [] },
+        ),
+        questions: [],
+        conflicts: [{ fieldKeys: ['deliverable', 'pages'], explanation: 'Conflict', a: { messageId: 'm2', quote: 'not one page' }, b: evGallery, question: 'Which?' }],
+      }),
+    }));
+
+    for (const mode of ['open', 'first', 'second']) {
+      const baseBrief = await Brief.create({
+        userId: user._id,
+        title: `Test ${mode}`,
+        requestText: m1Text,
+        messages: [{ id: 'm1', order: 0, sender: 'Client', role: 'client', text: m1Text }],
+        fields: makeFields({
+          deliverable: { status: 'unclear', value: 'Bakery website', aiStatus: 'unclear', aiValue: 'Bakery website', evidence: [evOnePage] },
+          pages: { status: 'unclear', value: 'one-page, gallery page', aiStatus: 'unclear', aiValue: 'one-page, gallery page', evidence: [evOnePage, evGallery] },
+        }),
+        conflicts: [
+          {
+            id: 'c1',
+            fieldKeys: ['deliverable', 'pages'],
+            explanation: 'Conflict',
+            a: evOnePage,
+            b: evGallery,
+            question: 'One-page or separate?',
+            status: 'open',
+            previousFieldStates: {
+              deliverable: { status: 'confirmed', value: 'Bakery website', evidence: [evOnePage], history: [] },
+              pages: { status: 'unclear', value: 'one-page, gallery page', evidence: [evOnePage, evGallery], history: [] },
+            },
+          },
+        ],
+        questions: [],
+        counts: { confirmed: 0, unclear: 2, missing: 6 },
+      });
+
+      if (mode !== 'open') {
+        const cr = await fetch(`${url}/api/briefs/${baseBrief._id}/conflict`, {
+          method: 'POST',
+          headers: { cookie, 'content-type': 'application/json' },
+          body: JSON.stringify({ conflictId: 'c1', choice: mode }),
+        });
+        assert.equal(cr.status, 200);
+      }
+
+      const rep = await fetch(`${url}/api/briefs/${baseBrief._id}/reply`, {
+        method: 'POST',
+        headers: { cookie, 'content-type': 'application/json' },
+        body: JSON.stringify({ replyText: m2Text }),
+      }).then((r) => r.json());
+
+      assert.equal(rep.brief.conflicts.some((c) => c.status === 'open'), false, `${mode}: no open conflict`);
+      assert.equal(rep.brief.fields.find((f) => f.key === 'deliverable').status, 'confirmed', `${mode}: Deliverable Confirmed`);
+      assert.equal(/one[\s-]?page/i.test(rep.brief.fields.find((f) => f.key === 'pages').value), false, `${mode}: Pages without one-page`);
+
+      const und = await fetch(`${url}/api/briefs/${baseBrief._id}/undo`, { method: 'POST', headers: { cookie } }).then((r) => r.json());
+      assert.equal(und.brief.messages.length, 1, `${mode}: Undo restores message count`);
+      assert.equal(und.brief.conflicts[0].status, mode, `${mode}: Undo restores conflict status`);
+    }
+  } finally {
+    srv.close();
+    await mongoose.disconnect();
+    await mem.stop();
+  }
 });
 
 test('5.0c: Resolved question ticks and edited question text survive First, Second, Not a conflict, and Undo', () => {
