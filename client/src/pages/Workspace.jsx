@@ -77,7 +77,7 @@ const statusOf = (fields) => { const c = countsOf(fields); return c.missing === 
 
 function GuestHeader() {
   return (
-    <header className="sticky top-0 z-20 border-b border-line bg-white">
+    <header className="no-print sticky top-0 z-20 border-b border-line bg-white">
       <div className="mx-auto flex h-16 max-w-[1440px] items-center justify-between px-4 lg:px-8">
         <div className="flex items-center gap-3"><Logo /><span className="hidden rounded-full bg-soft px-2.5 py-1 text-xs font-semibold text-muted sm:inline">Guest Workspace</span></div>
         <div className="flex items-center gap-2"><Button as={Link} to="/login" variant="secondary" size="sm">Login</Button><Button as={Link} to="/register" size="sm">Create Account</Button></div>
@@ -525,7 +525,7 @@ function WorkspaceInner({ guest = false }) {
           </div>
 
           {guest && (
-            <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-indigo-100 bg-brand-tint px-4 py-3 text-[13px]">
+            <div className="no-print flex flex-wrap items-center justify-between gap-3 rounded-lg border border-indigo-100 bg-brand-tint px-4 py-3 text-[13px]">
               <span className="text-slate-700"><Info className="mr-1.5 inline h-4 w-4 text-brand" />Edits here stay in this tab and nothing is saved. Create an account to save briefs{limitNote != null && ` (${limitNote} guest ${limitNote === 1 ? 'analysis' : 'analyses'} left this hour)`}.</span>
               <Link to="/register" className="font-semibold text-brand hover:underline">Create account</Link>
             </div>

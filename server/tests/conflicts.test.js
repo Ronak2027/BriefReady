@@ -15,7 +15,7 @@ const { default: app } = await import('../src/app.js');
 const { User, Brief, AppSetting } = await import('../src/models/index.js');
 const { signToken, COOKIE } = await import('../src/middleware/index.js');
 const { ai } = await import('../src/services/gemini.js');
-const { verifyConflicts, applyConflictEffects, resolveConflict, normaliseBrief, mergeReply, clearCaches } = await import('../src/services/core.js');
+const { verifyConflicts, verifyThreadFields, applyConflictEffects, resolveConflict, normaliseBrief, mergeReply, clearCaches } = await import('../src/services/core.js');
 const { briefToText, buildWorkspaceData, parseGuestState } = await import('../../client/src/lib/utils.js');
 const { FIELD_KEYS, DEFAULT_SETTINGS } = await import('../src/config/index.js');
 
@@ -618,4 +618,105 @@ test('Real-case findings 1 & 2: rejected text removed from value, First sets Pag
   assert.equal(secondRes.fields.find((f) => f.key === 'pages').value.includes('one-page'), false);
   assert.equal(secondRes.fields.find((f) => f.key === 'pages').value.includes('separate gallery page'), true);
   assert.equal(/one-page/i.test(secondRes.fields.find((f) => f.key === 'deliverable').value), false);
+});
+
+test('5.0a: Second is right keeps Deliverable ("bakery website") and its quote/status instead of setting Missing', () => {
+  const text = 'I want a simple one-page site for my bakery. We also need a separate gallery page.';
+  const msgs = [{ id: 'm1', order: 0, sender: 'Client', role: 'client', text }];
+  const evOnePage = { messageId: 'm1', quote: 'I want a simple one-page site for my bakery.', start: 0, end: 46 };
+  const evGallery = { messageId: 'm1', quote: 'a separate gallery page', start: 59, end: 82 };
+
+  const fields = makeFields({
+    deliverable: { status: 'unclear', value: 'bakery website', evidence: [evOnePage], aiStatus: 'unclear', aiValue: 'bakery website' },
+    pages: { status: 'unclear', value: 'one-page site, separate gallery page', evidence: [evOnePage, evGallery], aiStatus: 'unclear', aiValue: 'one-page site, separate gallery page' },
+  });
+  const conflicts = [
+    {
+      id: 'c1',
+      fieldKeys: ['deliverable', 'pages'],
+      explanation: 'One-page site disagrees with separate gallery page.',
+      a: evOnePage,
+      b: evGallery,
+      question: 'Should this be a single one-page site or have separate pages?',
+      status: 'open',
+      previousFieldStates: {
+        deliverable: { status: 'confirmed', value: 'bakery website', evidence: [evOnePage], history: [] },
+        pages: { status: 'unclear', value: 'one-page site, separate gallery page', evidence: [evOnePage, evGallery], history: [] },
+      },
+    },
+  ];
+  const res = resolveConflict({ messages: msgs, fields, conflicts, questions: [] }, 'c1', 'second', DEFAULT_SETTINGS);
+  const deliv = res.fields.find((f) => f.key === 'deliverable');
+  assert.equal(deliv.status, 'confirmed');
+  assert.equal(deliv.value, 'bakery website');
+  assert.equal(deliv.evidence.length, 1);
+  assert.equal(deliv.evidence[0].quote, evOnePage.quote);
+});
+
+test('5.0b: detectOnePageConflict flags "a separate gallery page" next to a one-page site when Gemini misses it, while still ignoring sections and brochures', () => {
+  const text = 'I want a simple one-page site for my bakery. It should have a shop, a blog, customer login, table booking and a separate gallery page.';
+  const msgs = [{ id: 'm1', order: 0, sender: 'Client', role: 'client', text }];
+  const verifiedFields = verifyThreadFields(msgs, [
+    { key: 'deliverable', status: 'confirmed', value: 'bakery website', evidence: [{ messageId: 'm1', quote: 'I want a simple one-page site for my bakery' }] },
+    { key: 'pages', status: 'confirmed', value: 'one-page site, separate gallery page', evidence: [{ messageId: 'm1', quote: 'I want a simple one-page site for my bakery' }, { messageId: 'm1', quote: 'a separate gallery page' }] },
+  ]);
+  const conflicts = verifyConflicts(msgs, [], verifiedFields);
+  assert.equal(conflicts.length, 1);
+  const applied = applyConflictEffects(verifiedFields, conflicts, [], DEFAULT_SETTINGS);
+  assert.equal(applied.fields.find((f) => f.key === 'pages').status, 'unclear');
+
+  // Still does NOT flag sections or brochure
+  const secText = 'I want a one-page site with sections for menu, contact and photos.';
+  const secMsgs = [{ id: 'm1', order: 0, sender: 'Client', role: 'client', text: secText }];
+  const secFields = verifyThreadFields(secMsgs, [
+    { key: 'pages', status: 'confirmed', value: 'one-page site', evidence: [{ messageId: 'm1', quote: 'one-page site with sections for menu, contact and photos' }] },
+  ]);
+  assert.equal(verifyConflicts(secMsgs, [], secFields).length, 0);
+});
+
+test('5.0c: Resolved question ticks and edited question text survive First, Second, Not a conflict, and Undo', () => {
+  const text = 'I want a simple one-page site for my bakery and a separate gallery page.';
+  const msgs = [{ id: 'm1', order: 0, sender: 'Client', role: 'client', text }];
+  const evOnePage = { messageId: 'm1', quote: 'one-page site', start: 16, end: 29 };
+  const evGallery = { messageId: 'm1', quote: 'a separate gallery page', start: 48, end: 71 };
+  const fields = makeFields({
+    deliverable: { status: 'unclear', value: 'bakery website', evidence: [evOnePage] },
+    pages: { status: 'unclear', value: 'one-page site, separate gallery page', evidence: [evOnePage, evGallery] },
+    deadline: { status: 'missing', value: '' },
+  });
+  const conflicts = [
+    {
+      id: 'c1',
+      fieldKeys: ['deliverable', 'pages'],
+      explanation: 'Conflict',
+      a: evOnePage,
+      b: evGallery,
+      question: 'One-page or separate pages?',
+      status: 'open',
+      previousFieldStates: {
+        deliverable: { status: 'confirmed', value: 'bakery website', evidence: [evOnePage], history: [] },
+        pages: { status: 'unclear', value: 'one-page site, separate gallery page', evidence: [evOnePage, evGallery], history: [] },
+      },
+    },
+  ];
+  const brief = {
+    messages: msgs,
+    fields,
+    conflicts,
+    questions: [
+      { key: 'pages', text: 'One-page or separate pages?', reason: 'Conflict', score: 0.48, risk: 'low', resolved: false },
+      { key: 'deadline', text: 'Custom deadline question?', reason: 'Missing', score: 0.9, risk: 'high', resolved: true },
+    ],
+  };
+
+  for (const choice of ['first', 'second', 'dismissed']) {
+    const decided = resolveConflict(brief, 'c1', choice, DEFAULT_SETTINGS);
+    const dq = decided.questions.find((q) => q.key === 'deadline');
+    assert.equal(dq.resolved, true, `deadline should stay resolved after ${choice}`);
+    assert.equal(dq.text, 'Custom deadline question?');
+    const undone = resolveConflict(decided, 'c1', 'open', DEFAULT_SETTINGS);
+    const uq = undone.questions.find((q) => q.key === 'deadline');
+    assert.equal(uq.resolved, true, `deadline should stay resolved after undo from ${choice}`);
+    assert.equal(uq.text, 'Custom deadline question?');
+  }
 });

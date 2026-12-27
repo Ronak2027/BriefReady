@@ -208,6 +208,7 @@ export function isContradictionQuestion(q, conflict) {
 }
 
 function stripOnePagePhrase(text = '') {
+  if (!ONE_PAGE_CONF_RE.test(text)) return text;
   const cleaned = text
     .replace(/\b(?:a\s+)?(?:simple\s+)?(?:one|single|1)[\s-]?page\s+(?:site|website|app|layout)\b/gi, 'website')
     .replace(/\b(?:one|single|1)[\s-]?page\s*/gi, '')
@@ -269,12 +270,22 @@ export function applyConflictEffects(fields, conflicts, modelQuestions = [], set
     }
   }
 
-  const questions = rankQuestions(
+  const ranked = rankQuestions(
     nextFields.filter((f) => !suppressQuestionKeys.has(f.key)),
     extraQuestions,
     settings,
     FIELD_LABELS,
   );
+  const openQuestionKeys = new Set(openConflicts.map((c) => [...(c.fieldKeys || [])].find((k) => FIELD_KEYS.includes(k)) || 'pages'));
+  const questions = ranked.map((rq) => {
+    const prev = (modelQuestions || []).find((q) => q.key === rq.key);
+    if (!prev) return rq;
+    const isDecidedContradiction = decidedConflicts.some((dc) => isContradictionQuestion(prev, dc));
+    const overriddenByOpen = openQuestionKeys.has(rq.key) && openConflicts.some((oc) => oc.question && oc.question.trim() === rq.text);
+    const keepText = !isDecidedContradiction && !overriddenByOpen && prev.text?.trim() ? prev.text.trim() : rq.text;
+    const keepResolved = !isDecidedContradiction && !overriddenByOpen ? !!prev.resolved : false;
+    return { ...rq, text: keepText, resolved: keepResolved };
+  });
   return { fields: nextFields, conflicts, questions, counts: countStatuses(nextFields) };
 }
 
@@ -301,7 +312,12 @@ export function resolveConflict(brief, conflictId, choice, settings = DEFAULT_SE
     }
     c.status = 'open';
     c.decidedByUser = false;
-    const baseQs = Array.isArray(c.previousQuestions) ? c.previousQuestions : brief.questions || [];
+    const prevQs = Array.isArray(c.previousQuestions) ? c.previousQuestions : brief.questions || [];
+    const currentByKey = new Map((brief.questions || []).map((q) => [q.key, q]));
+    const baseQs = prevQs.map((q) => {
+      const cur = currentByKey.get(q.key);
+      return cur ? { ...q, resolved: !!cur.resolved } : q;
+    });
     const applied = applyConflictEffects(fields, conflicts, baseQs, settings);
     return { ...brief, ...applied };
   }
@@ -337,6 +353,22 @@ export function resolveConflict(brief, conflictId, choice, settings = DEFAULT_SE
         c.previousFieldStates[k] = { status: f.status, value: f.value, evidence: [...f.evidence], history: [...f.history] };
       }
       const hadRejected = f.evidence.some((e) => spansOverlap(e, rejected));
+      if (isOnePage && !chosenIsOnePage && k === 'deliverable') {
+        if (ONE_PAGE_CONF_RE.test(f.value || '')) {
+          if (!f.history.some((h) => h.value === f.value)) {
+            f.history.push({ value: f.value, status: f.status, evidence: [rejected], rejectedByUser: true });
+          }
+          f.value = stripOnePagePhrase(f.value);
+        }
+        const stillInOtherOpen = conflicts.some((oc) => oc.id !== c.id && oc.status === 'open' && (oc.fieldKeys || []).includes(k));
+        if (!stillInOtherOpen) {
+          const prevStatus = c.previousFieldStates[k]?.status || 'confirmed';
+          f.status = applyStatusRules({ ...f, status: prevStatus === 'missing' ? 'unclear' : prevStatus }).status;
+        }
+        f.aiStatus = f.status;
+        f.aiValue = f.value;
+        continue;
+      }
       if (hadRejected) {
         f.evidence = f.evidence.filter((e) => !spansOverlap(e, rejected));
         if (!f.history.some((h) => h.evidence?.some((e) => spansOverlap(e, rejected)))) {

@@ -346,7 +346,8 @@ function detectOnePageConflict(messages, fields) {
   if (/\bsections?\s*(?:for|like|:)/i.test(pagesQuote)) return null;
 
   const pagesWithoutOnePage = pagesQuote.replace(/\b(?:one|single|1)[\s-]?page(?:\s+(?:site|website|app|layout))?\b/gi, '').trim();
-  if (!hasCountedOrMultiplePages(pagesWithoutOnePage)) return null;
+  const SEPARATE_PAGE_RE = /\b(?:a\s+)?separate\s+(?:[\w-]+\s+){0,3}pages?\b/i;
+  if (!hasCountedOrMultiplePages(pagesWithoutOnePage) && !SEPARATE_PAGE_RE.test(pagesWithoutOnePage)) return null;
 
   const msgMap = new Map(messages.map((m) => [m.id, m]));
   const historyEvs = fields.flatMap((f) => (f.history || []).flatMap((h) => h.evidence || []));
@@ -386,7 +387,11 @@ function detectOnePageConflict(messages, fields) {
     return null;
   }
 
-  const multiEv = pagesField.evidence.find((e) => hasCountedOrMultiplePages(e.quote.replace(/\b(?:one|single|1)[\s-]?page(?:\s+(?:site|website|app|layout))?\b/gi, ''))) || pagesField.evidence[0];
+  const multiEv =
+    pagesField.evidence.find((e) => {
+      const stripped = e.quote.replace(/\b(?:one|single|1)[\s-]?page(?:\s+(?:site|website|app|layout))?\b/gi, '');
+      return hasCountedOrMultiplePages(stripped) || SEPARATE_PAGE_RE.test(stripped);
+    }) || pagesField.evidence[0];
   if (!multiEv || normalizeQuote(onePageHit.quote) === normalizeQuote(multiEv.quote)) return null;
   if (msgMap.get(onePageHit.messageId)?.role !== 'client' || msgMap.get(multiEv.messageId)?.role !== 'client') return null;
 
