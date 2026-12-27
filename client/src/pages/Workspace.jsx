@@ -513,7 +513,7 @@ function WorkspaceInner({ guest = false }) {
           <p className="mt-1.5 max-w-md text-sm text-muted">Paste a real client message describing what needs to be built, or try one of the built-in samples.</p>
           <div className="mt-5 flex flex-wrap items-center justify-center gap-2">
             <Button onClick={() => setPhase('input')}>Edit text</Button>
-            <Menu align="left" label="Try a sample" trigger={<span className="btn-secondary cursor-pointer">Try a sample</span>}
+            <Menu align="left" label="Try a sample" triggerClassName="btn-secondary" trigger="Try a sample"
               items={(samples.length ? samples : [{ id: 'none', title: 'No samples available', text: '' }]).map((s) => ({ label: s.title, disabled: !s.text, onClick: () => { setText(s.text); setInputError(''); setPhase('input'); } }))} />
           </div>
         </div>
@@ -524,7 +524,7 @@ function WorkspaceInner({ guest = false }) {
           <div className="flex flex-wrap items-start justify-between gap-4">
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2.5">
-                <h1 className="truncate pb-0.5 text-[22px] font-bold leading-snug tracking-tight sm:text-[26px]">{data.title}</h1>
+                <h1 className="overflow-anywhere min-w-0 pb-0.5 text-[22px] font-bold leading-snug tracking-tight sm:text-[26px]">{data.title}</h1>
                 <BriefStatusBadge status={statusOf(data.fields)} />
                 {signedIn && data.id && <button className="icon-btn" aria-label="Rename brief" onClick={() => { setNewTitle(data.title); setRenaming(true); }}><Pencil className="h-4 w-4" /></button>}
               </div>
@@ -534,10 +534,10 @@ function WorkspaceInner({ guest = false }) {
             </div>
             <div className="no-print flex flex-wrap items-center gap-2">
               {signedIn && data.id && <Button icon={Save} onClick={() => persist(false)} loading={saving} disabled={!dirty}>Save Changes</Button>}
-              <Menu label="Export" trigger={<span className="btn-secondary cursor-pointer"><Download className="h-4 w-4" /> Export</span>}
+              <Menu label="Export" triggerClassName="btn-secondary" trigger={<><Download className="h-4 w-4" /> Export</>}
                 items={[{ label: 'Download as Markdown', icon: FileText, onClick: exportMd }, { label: 'Copy as text', icon: Copy, onClick: copyBrief }]} />
               {signedIn && data.id && (
-                <Menu label="More options" trigger={<span className="icon-btn cursor-pointer border border-line bg-white !h-10 !w-10"><MoreHorizontal className="h-4 w-4" /></span>}
+                <Menu label="More options" triggerClassName="icon-btn border border-line bg-white !h-10 !w-10" trigger={<MoreHorizontal className="h-4 w-4" />}
                   items={[{ label: 'Rename', icon: Pencil, onClick: () => { setNewTitle(data.title); setRenaming(true); } }, { label: 'Duplicate', icon: CopyPlus, onClick: duplicate }, { label: 'Delete brief', icon: Trash2, danger: true, onClick: () => setDelOpen(true) }]} />
               )}
             </div>
@@ -568,7 +568,7 @@ function WorkspaceInner({ guest = false }) {
           )}
 
           <div className="grid items-start gap-5 lg:grid-cols-[38%_minmax(0,1fr)]">
-            <div className="space-y-5 lg:sticky lg:top-24">
+            <div className="min-w-0 space-y-5 lg:sticky lg:top-24">
               <RequestViewer text={data.requestText} messages={data.messages} fields={data.fields} vagueSpans={data.vagueSpans || []} vagueSpansByMsg={data.vagueSpansByMsg || {}} activeKey={activeKey} onSelect={select} createdAt={data.createdAt} />
               <AnalysisOverview fields={data.fields} />
             </div>

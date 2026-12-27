@@ -17,6 +17,8 @@ const { signToken, COOKIE } = await import('../src/middleware/index.js');
 const { ai } = await import('../src/services/gemini.js');
 const { verifyConflicts, verifyThreadFields, applyConflictEffects, resolveConflict, normaliseBrief, mergeReply, clearCaches } = await import('../src/services/core.js');
 const { briefToText, buildWorkspaceData, parseGuestState } = await import('../../client/src/lib/utils.js');
+const { EXAMPLE_RESULT, SAMPLE_REPLY } = await import('../../client/src/lib/exampleBrief.js');
+const { seedDemoExamples } = await import('../src/seed/examples.js');
 const { FIELD_KEYS, DEFAULT_SETTINGS } = await import('../src/config/index.js');
 
 const bakeryMsg1 = 'I want a simple one-page site for my bakery. It should have a shop, a blog, customer login, table booking and a separate gallery page. Launch on 15 January 2027. We will send the photos.';
@@ -139,16 +141,16 @@ test('Phase 4 conflict actions (First, Second, Not a conflict, Undo), export, an
   assert.equal(undone.conflicts[0].status, 'open');
   assert.equal(undone.fields.find((f) => f.key === 'pages').status, 'unclear');
 
-  // "First is right" moves rejected second quote to history (Rejected by you), clears value, sets Missing, and adds question
+  // "First is right" on one-page conflict sets Pages="One-page site" Confirmed, moves rejected quote to history (Rejected by you)
   const firstChosen = resolveConflict(undone, 'c1', 'first');
   assert.equal(firstChosen.conflicts[0].status, 'first');
   assert.equal(firstChosen.fields.find((f) => f.key === 'deliverable').status, 'confirmed');
   const pagesAfterFirst = firstChosen.fields.find((f) => f.key === 'pages');
-  assert.equal(pagesAfterFirst.status, 'missing');
-  assert.equal(pagesAfterFirst.value, '');
+  assert.equal(pagesAfterFirst.status, 'confirmed');
+  assert.equal(pagesAfterFirst.value, 'One-page site');
   assert.equal(pagesAfterFirst.history.length, 1);
   assert.equal(pagesAfterFirst.history[0].rejectedByUser, true);
-  assert.ok(firstChosen.questions.some((q) => q.key === 'pages'));
+  assert.equal(firstChosen.questions.some((q) => q.key === 'pages'), false);
 
   // Export includes Contradictions
   const md = briefToText('Bakery', brief.fields, brief.questions, brief.messages, brief.conflicts);
@@ -512,7 +514,8 @@ test('Phase 4 final findings 1-7: buildWorkspaceData keeps conflicts, no false e
       body: JSON.stringify({ conflictId: 'c1', choice: 'first' }),
     }).then((r) => r.json());
     assert.equal(firstRes.brief.fields.find((f) => f.key === 'deliverable').status, 'confirmed');
-    assert.equal(firstRes.brief.fields.find((f) => f.key === 'pages').status, 'missing');
+    assert.equal(firstRes.brief.fields.find((f) => f.key === 'pages').status, 'confirmed');
+    assert.equal(firstRes.brief.fields.find((f) => f.key === 'pages').value, 'One-page site');
     assert.equal(firstRes.brief.fields.find((f) => f.key === 'pages').history[0].rejectedByUser, true);
 
     const reloaded = await fetch(`${url}/api/briefs/${saved._id}`, { headers: { cookie } }).then((r) => r.json());
@@ -683,6 +686,163 @@ test('5.0b: detectOnePageConflict flags "a separate gallery page" next to a one-
       { key: 'pages', status: 'confirmed', value: 'one-page site', evidence: [{ messageId: 'm1', quote: negText }] },
     ]);
     assert.equal(verifyConflicts(negMsgs, [], negFields).length, 0, `Should not flag: ${negText}`);
+  }
+});
+
+test('P5-review Finding 6: First is right sets Pages=One-page site Confirmed even when Pages only had the rejected quote, and Undo restores it', () => {
+  const text = 'I want a simple one-page site for my bakery. We also need a separate gallery page.';
+  const msgs = [{ id: 'm1', order: 0, sender: 'Client', role: 'client', text }];
+  const evOnePage = { messageId: 'm1', quote: 'a simple one-page site for my bakery', start: 7, end: 43 };
+  const evGallery = { messageId: 'm1', quote: 'a separate gallery page', start: 58, end: 81 };
+  const fields = makeFields({
+    deliverable: { status: 'unclear', value: 'Bakery website', evidence: [evOnePage] },
+    pages: { status: 'unclear', value: 'a separate gallery page', evidence: [evGallery] },
+  });
+  const conflicts = [
+    {
+      id: 'c1',
+      fieldKeys: ['deliverable', 'pages'],
+      explanation: 'Conflict',
+      a: evOnePage,
+      b: evGallery,
+      question: 'One-page or separate?',
+      status: 'open',
+      previousFieldStates: {
+        deliverable: { status: 'confirmed', value: 'Bakery website', evidence: [evOnePage], history: [] },
+        pages: { status: 'unclear', value: 'a separate gallery page', evidence: [evGallery], history: [] },
+      },
+    },
+  ];
+  const brief = { messages: msgs, fields, conflicts, questions: [] };
+  const firstRes = resolveConflict(brief, 'c1', 'first', DEFAULT_SETTINGS);
+  const pFirst = firstRes.fields.find((f) => f.key === 'pages');
+  assert.equal(pFirst.value, 'One-page site');
+  assert.equal(pFirst.status, 'confirmed');
+  assert.equal(pFirst.evidence.length, 1);
+  assert.equal(pFirst.evidence[0].quote, evOnePage.quote);
+  assert.equal(pFirst.history[0].rejectedByUser, true);
+
+  const undone = resolveConflict(firstRes, 'c1', 'open', DEFAULT_SETTINGS);
+  const pUndone = undone.fields.find((f) => f.key === 'pages');
+  assert.equal(pUndone.value, 'a separate gallery page');
+  assert.equal(pUndone.evidence.length, 1);
+  assert.equal(pUndone.evidence[0].quote, evGallery.quote);
+});
+
+test('P5-review Findings 1, 2, 3, 7: seeded demo examples have valid aiStatus & exact slices, survive rename/conflict/reply/undo, block demo delete, and mask 500 errors', async (t) => {
+  assert.equal(/^\d+\./.test(SAMPLE_REPLY), false);
+
+  const assertExactSlices = (briefObj, label) => {
+    const msgMap = new Map(briefObj.messages.map((m) => [m.id, m.text]));
+    for (const f of briefObj.fields) {
+      for (const ev of f.evidence || []) {
+        assert.equal(msgMap.get(ev.messageId).slice(ev.start, ev.end), ev.quote, `${label} field ${f.key} evidence mismatch`);
+      }
+      for (const h of f.history || []) {
+        for (const ev of h.evidence || []) {
+          assert.equal(msgMap.get(ev.messageId).slice(ev.start, ev.end), ev.quote, `${label} field ${f.key} history mismatch`);
+        }
+      }
+    }
+    for (const c of briefObj.conflicts || []) {
+      assert.equal(msgMap.get(c.a.messageId).slice(c.a.start, c.a.end), c.a.quote, `${label} conflict a mismatch`);
+      assert.equal(msgMap.get(c.b.messageId).slice(c.b.start, c.b.end), c.b.quote, `${label} conflict b mismatch`);
+    }
+    for (let i = 1; i < (briefObj.questions || []).length; i++) {
+      assert.ok(briefObj.questions[i - 1].score >= briefObj.questions[i].score, `${label} questions not sorted by score`);
+    }
+  };
+  assertExactSlices(EXAMPLE_RESULT, 'EXAMPLE_RESULT');
+
+  const mem = await MongoMemoryServer.create();
+  await mongoose.connect(mem.getUri());
+  const srv = app.listen(0);
+  const url = `http://127.0.0.1:${srv.address().port}`;
+  try {
+    const demoUser = await User.create({ name: 'Demo Judge', email: 'demo@p5.test', role: 'admin', isDemo: true, passwordHash: 'x' });
+    const otherBrief = await Brief.create({
+      userId: demoUser._id,
+      title: 'Judge custom brief',
+      requestText: 'Need a logo',
+      messages: [{ id: 'm1', order: 0, sender: 'Client', role: 'client', text: 'Need a logo' }],
+      fields: makeFields({ deliverable: { status: 'confirmed', value: 'Logo', aiStatus: 'confirmed', aiValue: 'Logo' } }),
+      questions: [],
+      conflicts: [],
+      counts: { confirmed: 1, unclear: 0, missing: 7 },
+    });
+
+    // Simulate an old broken seeded example without aiStatus inserted directly
+    await Brief.collection.insertOne({
+      userId: demoUser._id,
+      title: '[Example] Bakery website (Email thread & Contradiction)',
+      requestText: 'old broken',
+      fields: [{ key: 'deliverable', status: 'unclear', value: 'Old' }],
+      model: 'seeded-example',
+    });
+
+    const seeded = await seedDemoExamples(demoUser, []);
+    assert.equal(seeded.length, 2);
+    for (const s of seeded) assertExactSlices(s, s.title);
+    assert.ok(await Brief.findById(otherBrief._id), 'seedDemoExamples must not touch other briefs');
+
+    const bakeryId = seeded[0]._id.toString();
+    const cookie = `${COOKIE}=${signToken(demoUser)}`;
+
+    // Rename -> 200
+    const ren = await fetch(`${url}/api/briefs/${bakeryId}`, {
+      method: 'PATCH',
+      headers: { cookie, 'content-type': 'application/json' },
+      body: JSON.stringify({ title: 'Renamed Demo Bakery' }),
+    });
+    assert.equal(ren.status, 200);
+
+    // Conflict choices + Undo -> all 200
+    for (const choice of ['first', 'open', 'second', 'open', 'dismissed', 'open']) {
+      const cr = await fetch(`${url}/api/briefs/${bakeryId}/conflict`, {
+        method: 'POST',
+        headers: { cookie, 'content-type': 'application/json' },
+        body: JSON.stringify({ conflictId: 'c1', choice }),
+      });
+      assert.equal(cr.status, 200, `conflict choice ${choice} should return 200`);
+    }
+
+    // Reply + Undo reply -> 200
+    t.mock.method(ai.models, 'generateContent', async () => ({
+      text: JSON.stringify({
+        fields: FIELD_KEYS.map((key) => ({ key, status: 'missing', value: '', evidence: [], history: [], vagueTerms: [] })),
+        questions: [],
+        conflicts: [],
+      }),
+    }));
+    const rep = await fetch(`${url}/api/briefs/${bakeryId}/reply`, {
+      method: 'POST',
+      headers: { cookie, 'content-type': 'application/json' },
+      body: JSON.stringify({ replyText: 'Thanks for the update' }),
+    });
+    assert.equal(rep.status, 200);
+    const und = await fetch(`${url}/api/briefs/${bakeryId}/undo`, { method: 'POST', headers: { cookie } });
+    assert.equal(und.status, 200);
+
+    // Demo cannot delete seeded example or delete all
+    const delOne = await fetch(`${url}/api/briefs/${bakeryId}`, { method: 'DELETE', headers: { cookie } });
+    assert.equal(delOne.status, 403);
+    const delAll = await fetch(`${url}/api/briefs`, { method: 'DELETE', headers: { cookie } });
+    assert.equal(delAll.status, 403);
+
+    // Re-seeding restores renamed example title
+    const reseeded = await seedDemoExamples(demoUser, []);
+    assert.equal(reseeded[0].title, '[Example] Bakery website (Email thread & Contradiction)');
+
+    // Finding 7: unexpected 500 error masks raw database error message
+    t.mock.method(Brief, 'findOne', () => { throw new Error('Brief validation failed: fields.6.aiStatus: Path `aiStatus` is required'); });
+    const err500 = await fetch(`${url}/api/briefs/${bakeryId}`, { headers: { cookie } });
+    assert.equal(err500.status, 500);
+    const errBody = await err500.json();
+    assert.equal(errBody.error.message, 'Something went wrong. Please try again.');
+  } finally {
+    srv.close();
+    await mongoose.disconnect();
+    await mem.stop();
   }
 });
 

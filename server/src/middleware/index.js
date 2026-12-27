@@ -77,7 +77,7 @@ export function errorHandler(err, _req, res, _next) {
   res.status(status).json({
     error: {
       code: err.code || 'INTERNAL',
-      message: status === 500 && env.isProd ? 'Something went wrong.' : err.message,
+      message: status >= 500 && !(err instanceof AppError) ? 'Something went wrong. Please try again.' : err.message,
       ...(err.fields ? { fields: err.fields } : {}),
     },
   });

@@ -52,15 +52,16 @@ function Sidebar({ onNavigate, compactOnTablet = true }) {
       </nav>
       <div className={cx('border-t border-line p-3', compactOnTablet && 'p-2 lg:p-3')}>
         <Menu align="left" label="Account menu"
+          triggerClassName={cx('flex w-full items-center gap-3 rounded-lg p-2 text-left hover:bg-page', compactOnTablet && 'justify-center lg:justify-start')}
           trigger={
-            <button className={cx('flex w-full items-center gap-3 rounded-lg p-2 text-left hover:bg-page', compactOnTablet && 'justify-center lg:justify-start')}>
+            <>
               <Avatar name={user?.name} />
               <span className={cx('min-w-0 flex-1', label)}>
                 <span className="block truncate text-[13px] font-semibold">{user?.name}</span>
                 <span className="block truncate text-xs text-muted">{user?.email}</span>
               </span>
               <ChevronDown className={cx('h-4 w-4 text-faint', label)} />
-            </button>
+            </>
           }
           items={[{ label: 'Settings', icon: Settings, onClick: () => nav('/settings') }, { label: 'Log out', icon: LogOut, onClick: out }]} />
       </div>
@@ -105,7 +106,7 @@ export default function AppLayout() {
           </div>
           <div className="flex items-center gap-1">
             <Link to="/#how-it-works" className="icon-btn" aria-label="Help: how BriefReady works" title="How it works"><HelpCircle className="h-[18px] w-[18px]" /></Link>
-            <Menu label="User menu" trigger={<button className="ml-1 rounded-full" aria-label="User menu"><Avatar name={user?.name} size="h-9 w-9" /></button>}
+            <Menu label="User menu" triggerClassName="ml-1 rounded-full" trigger={<Avatar name={user?.name} size="h-9 w-9" />}
               items={[{ label: 'Settings', icon: Settings, onClick: () => nav('/settings') }, { label: 'Log out', icon: LogOut, onClick: async () => { await logout(); nav('/'); } }]} />
           </div>
         </header>

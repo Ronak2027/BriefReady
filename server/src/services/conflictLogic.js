@@ -375,6 +375,24 @@ export function resolveConflict(brief, conflictId, choice, settings = DEFAULT_SE
           f.history.push({ value: f.value || rejected.quote, status: 'unclear', evidence: [rejected], rejectedByUser: true });
         }
       }
+      if (isOnePage && chosenIsOnePage && k === 'pages') {
+        if (!hadRejected && f.value && f.value !== 'One-page site') {
+          if (!f.history.some((h) => h.value === f.value)) {
+            f.history.push({ value: f.value, status: f.status, evidence: f.evidence.length ? [...f.evidence] : [rejected], rejectedByUser: true });
+          }
+        }
+        if (f.evidence.length === 0) {
+          f.evidence = [chosen];
+        }
+        f.value = 'One-page site';
+        f.status = 'confirmed';
+        f.quote = f.evidence[0]?.quote || null;
+        f.start = f.evidence[0]?.start;
+        f.end = f.evidence[0]?.end;
+        f.aiStatus = f.status;
+        f.aiValue = f.value;
+        continue;
+      }
       f.quote = f.evidence[0]?.quote || null;
       f.start = f.evidence[0]?.start;
       f.end = f.evidence[0]?.end;
@@ -383,12 +401,8 @@ export function resolveConflict(brief, conflictId, choice, settings = DEFAULT_SE
         f.status = 'missing';
       } else {
         if (hadRejected) {
-          if (isOnePage && chosenIsOnePage && k === 'pages') {
-            f.value = 'One-page site';
-          } else {
-            const joined = f.evidence.map((e) => e.quote).join('; ');
-            f.value = isOnePage && !chosenIsOnePage ? stripOnePagePhrase(joined) : joined;
-          }
+          const joined = f.evidence.map((e) => e.quote).join('; ');
+          f.value = isOnePage && !chosenIsOnePage ? stripOnePagePhrase(joined) : joined;
         } else if (isOnePage && !chosenIsOnePage && ONE_PAGE_CONF_RE.test(f.value || '')) {
           if (!f.history.some((h) => h.value === f.value)) {
             f.history.push({ value: f.value, status: f.status, evidence: [rejected], rejectedByUser: true });
@@ -398,12 +412,8 @@ export function resolveConflict(brief, conflictId, choice, settings = DEFAULT_SE
 
         const stillInOtherOpen = conflicts.some((oc) => oc.id !== c.id && oc.status === 'open' && (oc.fieldKeys || []).includes(k));
         if (!stillInOtherOpen) {
-          if (isOnePage && chosenIsOnePage && k === 'pages') {
-            f.status = 'confirmed';
-          } else {
-            const prevStatus = c.previousFieldStates[k]?.status || 'confirmed';
-            f.status = applyStatusRules({ ...f, status: prevStatus === 'missing' ? 'unclear' : prevStatus }).status;
-          }
+          const prevStatus = c.previousFieldStates[k]?.status || 'confirmed';
+          f.status = applyStatusRules({ ...f, status: prevStatus === 'missing' ? 'unclear' : prevStatus }).status;
         }
       }
       f.aiStatus = f.status;

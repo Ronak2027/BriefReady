@@ -196,25 +196,94 @@ export function Pagination({ page, limit, total, onPage }) {
 }
 
 /* ---------- dropdown menu ---------- */
-export function Menu({ trigger, items, align = 'right', label = 'More options' }) {
+export function Menu({ trigger, triggerClassName = '', items, align = 'right', label = 'More options' }) {
   const [open, setOpen] = useState(false);
   const ref = useRef(null);
+  const triggerRef = useRef(null);
+  const itemRefs = useRef([]);
+  const validItems = items.filter(Boolean);
+
+  const focusItem = (idx) => {
+    const enabled = itemRefs.current.filter((el) => el && !el.disabled);
+    if (!enabled.length) return;
+    const clamped = ((idx % enabled.length) + enabled.length) % enabled.length;
+    enabled[clamped]?.focus();
+  };
+
   useEffect(() => {
     if (!open) return;
     const close = (e) => { if (!ref.current?.contains(e.target)) setOpen(false); };
-    const esc = (e) => e.key === 'Escape' && setOpen(false);
+    const onKey = (e) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setOpen(false);
+        triggerRef.current?.focus();
+      }
+    };
     document.addEventListener('mousedown', close);
-    document.addEventListener('keydown', esc);
-    return () => { document.removeEventListener('mousedown', close); document.removeEventListener('keydown', esc); };
+    document.addEventListener('keydown', onKey);
+    return () => { document.removeEventListener('mousedown', close); document.removeEventListener('keydown', onKey); };
   }, [open]);
+
+  const onTriggerKeyDown = (e) => {
+    if (e.key === 'ArrowDown' || e.key === 'Enter' || e.key === ' ') {
+      if (!open) {
+        e.preventDefault();
+        setOpen(true);
+        requestAnimationFrame(() => focusItem(0));
+      } else if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        focusItem(0);
+      }
+    }
+  };
+
+  const onMenuKeyDown = (e) => {
+    const enabled = itemRefs.current.filter((el) => el && !el.disabled);
+    if (!enabled.length) return;
+    const cur = enabled.indexOf(document.activeElement);
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      focusItem(cur + 1);
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      focusItem(cur - 1);
+    } else if (e.key === 'Home') {
+      e.preventDefault();
+      focusItem(0);
+    } else if (e.key === 'End') {
+      e.preventDefault();
+      focusItem(enabled.length - 1);
+    }
+  };
+
   return (
     <div className="relative" ref={ref}>
-      <span onClick={() => setOpen(!open)} aria-haspopup="menu" aria-expanded={open} aria-label={label}>{trigger}</span>
+      <button
+        ref={triggerRef}
+        type="button"
+        onClick={() => setOpen((o) => !o)}
+        onKeyDown={onTriggerKeyDown}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        aria-label={label}
+        className={triggerClassName}
+      >
+        {trigger}
+      </button>
       {open && (
-        <div role="menu" className={cx('absolute z-40 mt-1 min-w-[180px] animate-fadeUp rounded-lg border border-line bg-white p-1 shadow-pop', align === 'right' ? 'right-0' : 'left-0')}>
-          {items.filter(Boolean).map((it) => (
-            <button key={it.label} role="menuitem" disabled={it.disabled} onClick={() => { setOpen(false); it.onClick(); }} className={cx('flex w-full items-center gap-2 rounded-md px-3 py-2 text-left text-[13px] hover:bg-soft disabled:opacity-50', it.danger ? 'text-bad hover:bg-bad-tint' : 'text-ink')}>
-              {it.icon && <it.icon className="h-4 w-4" />} {it.label}
+        <div role="menu" onKeyDown={onMenuKeyDown} className={cx('absolute z-40 mt-1 min-w-[180px] animate-fadeUp rounded-lg border border-line bg-white p-1 shadow-pop', align === 'right' ? 'right-0' : 'left-0')}>
+          {validItems.map((it, idx) => (
+            <button
+              key={it.label}
+              ref={(el) => { itemRefs.current[idx] = el; }}
+              type="button"
+              role="menuitem"
+              disabled={it.disabled}
+              onClick={() => { setOpen(false); it.onClick(); }}
+              className={cx('flex w-full items-center gap-2 rounded-md px-3 py-2 text-left text-[13px] hover:bg-soft focus:bg-soft focus:outline-none disabled:opacity-50', it.danger ? 'text-bad hover:bg-bad-tint focus:bg-bad-tint' : 'text-ink')}
+            >
+              {it.icon && <it.icon className="h-4 w-4 shrink-0" />} {it.label}
             </button>
           ))}
         </div>

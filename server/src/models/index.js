@@ -122,6 +122,7 @@ const briefSchema = new Schema(
     vagueSpansByMsg: { type: Schema.Types.Mixed, default: {} },
     counts: { confirmed: Number, unclear: Number, missing: Number },
     model: String,
+    isExample: { type: Boolean, default: false },
     lastSnapshot: { type: Schema.Types.Mixed, default: null },
   },
   opts,

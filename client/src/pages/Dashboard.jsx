@@ -99,7 +99,7 @@ export default function Dashboard() {
                     <td className="td"><BriefStatusBadge status={b.status} /></td>
                     <td className="td"><div className="flex items-center gap-2"><Progress value={b.completion} /><span className="w-9 text-right text-xs text-muted">{b.completion}%</span></div></td>
                     <td className="td" onClick={(e) => e.stopPropagation()}>
-                      <Menu label={`Actions for ${b.title}`} trigger={<span className="icon-btn cursor-pointer"><MoreHorizontal className="h-4 w-4" /></span>} items={[{ label: 'Open brief', icon: ExternalLink, onClick: () => nav(`/workspace/${b.id}`) }]} />
+                      <Menu label={`Actions for ${b.title}`} triggerClassName="icon-btn" trigger={<MoreHorizontal className="h-4 w-4" />} items={[{ label: 'Open brief', icon: ExternalLink, onClick: () => nav(`/workspace/${b.id}`) }]} />
                     </td>
                   </tr>
                 ))}

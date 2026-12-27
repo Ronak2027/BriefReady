@@ -327,7 +327,11 @@ r.post(
 );
 
 r.delete('/:id', wrap(async (req, res) => {
-  await (await findOwn(req)).deleteOne();
+  const b = await findOwn(req);
+  if (req.user.isDemo && b.isExample) {
+    throw new AppError(403, 'DEMO_READ_ONLY', 'Example briefs in the demo account cannot be deleted.');
+  }
+  await b.deleteOne();
   res.status(204).end();
 }));
 

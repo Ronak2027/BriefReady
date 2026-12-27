@@ -46,7 +46,7 @@ export function InputPanel({ text, setText, title, setTitle, save, setSave, canS
           ) : (
             <>
               <Button icon={Sparkles} onClick={onAnalyze} disabled={!text.trim() || over}>Analyse Request</Button>
-              <Menu align="left" label="Try a sample" trigger={<span className="btn-secondary cursor-pointer">Try a sample <ChevronDown className="h-4 w-4" /></span>}
+              <Menu align="left" label="Try a sample" triggerClassName="btn-secondary" trigger={<>Try a sample <ChevronDown className="h-4 w-4" /></>}
                 items={(samples.length ? samples : [{ id: 'none', title: 'No samples available', text: '' }]).map((s) => ({ label: s.title, disabled: !s.text, onClick: () => setText(s.text) }))} />
               <Button variant="ghost" icon={Eraser} onClick={() => setText('')} disabled={!text}>Clear</Button>
             </>
@@ -143,7 +143,7 @@ function MessageBody({ message, fields, vagueSpans, activeKey, onSelect }) {
   const segs = useMemo(() => buildSegments(message.text, msgFields, vagueSpans), [message.text, msgFields, vagueSpans]);
   const next = (keys) => keys[(keys.indexOf(activeKey) + 1) % keys.length];
   return (
-    <p className="whitespace-pre-wrap break-words rounded-lg border border-line bg-page p-3.5 font-mono text-[13px] leading-7 text-slate-700">
+    <p className="overflow-anywhere whitespace-pre-wrap rounded-lg border border-line bg-page p-3.5 font-mono text-[13px] leading-7 text-slate-700">
       {segs.map((s, i) => {
         if (!s.status && !s.vague) return <span key={i}>{s.text}</span>;
         const cls = cx(
@@ -197,7 +197,7 @@ export function RequestViewer({ text, messages, fields, vagueSpans = [], vagueSp
             <span className="text-[13px] font-semibold">{FIELD_LABELS[active.key]}</span>
             <StatusBadge status={active.status} />
           </div>
-          {active.quote && <p className="mt-2 border-l-2 border-brand pl-3 font-mono text-xs leading-5 text-slate-600">“{active.quote}”</p>}
+          {active.quote && <p className="overflow-anywhere mt-2 border-l-2 border-brand pl-3 font-mono text-xs leading-5 text-slate-600">“{active.quote}”</p>}
           <button className="mt-2 flex items-center gap-1 text-xs font-semibold text-brand hover:underline" onClick={() => document.getElementById(`field-${active.key}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' })}><CornerDownRight className="h-3.5 w-3.5" /> Go to field</button>
         </div>
       )}
@@ -285,12 +285,12 @@ export function BriefFieldCard({ field, messages = [], pulse, active, highlighte
         </div>
       ) : (
         <>
-          <p className={cx('mt-2 text-sm leading-relaxed', !field.value ? 'text-faint' : 'text-slate-700', long && !open && 'line-clamp-3')}>{show}</p>
+          <p className={cx('overflow-anywhere mt-2 text-sm leading-relaxed', !field.value ? 'text-faint' : 'text-slate-700', long && !open && 'line-clamp-3')}>{show}</p>
           {long && <button className="mt-1 flex items-center gap-1 text-xs font-semibold text-brand" onClick={() => setOpen(!open)}>{open ? <>Show less <ChevronUp className="h-3 w-3" /></> : <>Show more <ChevronDown className="h-3 w-3" /></>}</button>}
           {hasHistory && field.history.map((h, idx) => {
             const hm = h.evidence?.[0] ? msgMap[h.evidence[0].messageId] : null;
             return (
-              <p key={idx} className="mt-1.5 text-xs text-muted">
+              <p key={idx} className="overflow-anywhere mt-1.5 text-xs text-muted">
                 Earlier: {h.value}{h.rejectedByUser ? ' (Rejected by you)' : hm?.sentAt ? ` (${hm.sentAt})` : ''}
               </p>
             );
@@ -305,7 +305,7 @@ export function BriefFieldCard({ field, messages = [], pulse, active, highlighte
             const attr = m ? `${m.sender || 'Client'}${m.sentAt ? `, ${m.sentAt}` : ''}` : 'Client';
             return (
               <button key={`${ev.messageId}-${idx}`} onClick={() => onSelectQuote(ev.messageId)} title="Show in the original request"
-                className={cx('max-w-full truncate rounded-md border px-2 py-1 text-left font-mono text-[11.5px] hover:bg-soft', active ? 'border-brand bg-brand-tint text-brand' : 'border-line bg-page text-slate-600')}>
+                className={cx('overflow-anywhere max-w-full rounded-md border px-2 py-1 text-left font-mono text-[11.5px] hover:bg-soft', active ? 'border-brand bg-brand-tint text-brand' : 'border-line bg-page text-slate-600')}>
                 <span className="font-sans font-semibold">{attr}:</span> “{ev.quote}”
               </button>
             );
@@ -370,8 +370,8 @@ function QuestionCard({ q, rank, field, onChange }) {
               <textarea autoFocus rows={2} value={draft} onChange={(e) => setDraft(e.target.value)} maxLength={500} aria-label="Question text" className="w-full resize-y rounded-lg border border-line p-2 text-sm focus:border-brand focus:outline-none focus:ring-2 focus:ring-brand-ring" />
               <div className="flex gap-2"><Button size="sm" onClick={() => { if (draft.trim()) onChange({ text: draft.trim() }); setEditing(false); }}>Save</Button><Button size="sm" variant="secondary" onClick={() => { setDraft(q.text); setEditing(false); }}>Cancel</Button></div>
             </div>
-          ) : <p className={cx('text-sm font-medium leading-relaxed', resolved && 'line-through decoration-slate-300')}>{q.text}</p>}
-          {q.reason && <p className="mt-1 text-xs leading-relaxed text-muted">{q.reason}</p>}
+          ) : <p className={cx('overflow-anywhere text-sm font-medium leading-relaxed', resolved && 'line-through decoration-slate-300')}>{q.text}</p>}
+          {q.reason && <p className="overflow-anywhere mt-1 text-xs leading-relaxed text-muted">{q.reason}</p>}
           <div className="mt-2.5 flex flex-wrap items-center gap-2">
             <RiskBadge risk={q.risk} label={`${q.risk} priority`} />
             <span className="rounded-full bg-soft px-2 py-0.5 text-[11px] font-medium text-muted">{FIELD_LABELS[q.key]}</span>
@@ -484,9 +484,9 @@ export function ConflictsPanel({ conflicts = [], messages = [], onSelectQuote, o
           return (
             <div key={c.id} className={cx('rounded-lg border p-4', isOpen ? 'border-amber-200 bg-warn-tint/40' : 'border-line bg-page')}>
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
+                <div className="flex min-w-0 items-center gap-2">
                   <AlertTriangle className={cx('h-4 w-4 shrink-0', isOpen ? 'text-warn' : 'text-muted')} />
-                  <p className="text-sm font-semibold text-ink">{c.explanation}</p>
+                  <p className="overflow-anywhere text-sm font-semibold text-ink">{c.explanation}</p>
                 </div>
                 {!isOpen && (
                   <div className="flex items-center gap-2">
@@ -503,13 +503,13 @@ export function ConflictsPanel({ conflicts = [], messages = [], onSelectQuote, o
                   <div className="mt-3 grid gap-3 sm:grid-cols-2">
                     {[c.a, c.b].map((ev, idx) => (
                       <button key={idx} type="button" onClick={() => onSelectQuote?.(c.fieldKeys?.[0], ev?.messageId)}
-                        className="rounded-lg border border-line bg-white p-3 text-left transition-colors hover:border-brand">
+                        className="min-w-0 rounded-lg border border-line bg-white p-3 text-left transition-colors hover:border-brand">
                         <p className="text-[11px] font-semibold text-muted">{idx === 0 ? 'First' : 'Second'} · {attr(ev)}</p>
-                        <p className="mt-1 font-mono text-xs leading-relaxed text-slate-700">“{ev?.quote}”</p>
+                        <p className="overflow-anywhere mt-1 font-mono text-xs leading-relaxed text-slate-700">“{ev?.quote}”</p>
                       </button>
                     ))}
                   </div>
-                  {c.question && <p className="mt-3 text-xs text-slate-700"><span className="font-semibold">Question to ask:</span> {c.question}</p>}
+                  {c.question && <p className="overflow-anywhere mt-3 text-xs text-slate-700"><span className="font-semibold">Question to ask:</span> {c.question}</p>}
                   <div className="no-print mt-3 flex flex-wrap gap-2">
                     <Button size="sm" variant="secondary" loading={busy} onClick={() => onResolve(c.id, 'first')}>First is right</Button>
                     <Button size="sm" variant="secondary" loading={busy} onClick={() => onResolve(c.id, 'second')}>Second is right</Button>
