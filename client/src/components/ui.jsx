@@ -277,7 +277,7 @@ export function ConfirmDialog({ open, onClose, onConfirm, title, description, co
 /* ---------- tabs ---------- */
 export function Tabs({ tabs, value, onChange, vertical }) {
   return (
-    <div role="tablist" className={cx(vertical ? 'flex gap-1 overflow-x-auto md:flex-col' : 'flex gap-1 overflow-x-auto border-b border-line')}>
+    <div role="tablist" className={cx(vertical ? 'flex gap-1 overflow-x-auto md:flex-col' : 'flex gap-1 overflow-x-auto overflow-y-hidden border-b border-line')}>
       {tabs.map((t) => {
         const on = t.id === value;
         return (

@@ -1,5 +1,5 @@
 import { AppSetting, LexiconTerm } from '../models/index.js';
-import { DEFAULT_SETTINGS, FIELD_KEYS } from '../config/index.js';
+import { DEFAULT_SETTINGS, FEATURE_CATEGORIES, FIELD_KEYS } from '../config/index.js';
 import { normalizeWithMap, normalizeQuote } from '../utils/index.js';
 
 /* ---------- cached settings + lexicon (60s, cleared on admin edits) ---------- */
@@ -62,6 +62,61 @@ export function verifyQuote(text, quote) {
   return { start, end, exact: text.slice(start, end) };
 }
 
+/** Rules that can only LOWER a field status, never raise it. */
+const MONTHS = '(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)';
+const DATE_PATTERNS = [
+  /\b\d{4}-\d{1,2}-\d{1,2}\b/,
+  /\b\d{1,2}[\/.-]\d{1,2}[\/.-]\d{2,4}\b/,
+  new RegExp(`\\b\\d{1,2}(?:st|nd|rd|th)?\\s+${MONTHS}(?:,?\\s+\\d{2,4})?\\b`, 'i'),
+  new RegExp(`\\b${MONTHS}\\s+\\d{1,2}(?:st|nd|rd|th)?(?:,?\\s+\\d{2,4})?\\b`, 'i'),
+];
+
+function hasRealCalendarDate(text = '') {
+  return DATE_PATTERNS.some((re) => re.test(text));
+}
+
+function hasUnspecifiedFeatureCategory(text = '') {
+  for (const entry of FEATURE_CATEGORIES) {
+    if (!entry.categoryPattern.test(text)) continue;
+    const hasProvider = entry.providers.some((p) => new RegExp(`\\b${esc(p)}\\b`, 'i').test(text));
+    if (!hasProvider) return true;
+  }
+  return false;
+}
+
+function hasCountedOrMultiplePages(text = '') {
+  if (/\b(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|fifteen|twenty)\s*(?:\+\s*)?(?:pages?|screens?|views?|tabs?)\b/i.test(text)) {
+    return true;
+  }
+  const cleaned = text
+    .replace(/\b(?:some|a\s+few|few|several|multiple|standard|basic|main|key|core|other)\s+(?:pages?|screens?|views?)\b/gi, '')
+    .replace(/\b(?:pages?|screens?|views?|etc\.?)\b/gi, '');
+  const parts = cleaned
+    .split(/[,/&+\n]|\band\b|\bplus\b/i)
+    .map((s) => s.trim())
+    .filter((s) => s.length >= 2);
+  return parts.length >= 2;
+}
+
+export function applyStatusRules(field) {
+  if (!field || field.status === 'missing') return field;
+  if (field.status !== 'confirmed') return field;
+
+  if (!field.value || !field.value.trim()) {
+    return { ...field, status: field.quote ? 'unclear' : 'missing' };
+  }
+  if (field.key === 'deadline' && !hasRealCalendarDate(field.quote || '')) {
+    return { ...field, status: 'unclear' };
+  }
+  if (field.key === 'features' && hasUnspecifiedFeatureCategory(`${field.quote || ''} ${field.value || ''}`)) {
+    return { ...field, status: 'unclear' };
+  }
+  if (field.key === 'pages' && !hasCountedOrMultiplePages(`${field.quote || ''} ${field.value || ''}`)) {
+    return { ...field, status: 'unclear' };
+  }
+  return field;
+}
+
 /** Takes validated model output, enforces our rules, returns verified fields. */
 export function verifyFields(text, modelFields, vagueSpans) {
   return FIELD_KEYS.map((key) => {
@@ -76,7 +131,7 @@ export function verifyFields(text, modelFields, vagueSpans) {
     }
     const vague = new Set((f.vagueTerms || []).map((t) => t.toLowerCase()).filter((t) => hit.exact.toLowerCase().includes(t)));
     for (const s of vagueSpans) if (s.start >= hit.start && s.end <= hit.end) vague.add(s.term);
-    return {
+    const ruled = applyStatusRules({
       ...base,
       status: f.status,
       value: f.value,
@@ -86,12 +141,17 @@ export function verifyFields(text, modelFields, vagueSpans) {
       vagueTerms: [...vague],
       aiStatus: f.status,
       aiValue: f.value,
-    };
+    });
+    return { ...ruled, aiStatus: ruled.status };
   });
 }
 
 /* ---------- risk ranking ---------- */
 export const riskBand = (s) => (s >= 0.8 ? 'high' : s >= 0.5 ? 'medium' : 'low');
+
+const DEFAULT_FALLBACK_QUESTION = {
+  deadline: 'What exact calendar date do you need this delivered by?',
+};
 
 export function rankQuestions(fields, modelQuestions, settings, labels) {
   const order = FIELD_KEYS;
@@ -100,9 +160,10 @@ export function rankQuestions(fields, modelQuestions, settings, labels) {
     .map((f) => {
       const score = +(settings.fieldWeights[f.key] * settings.statusFactors[f.status]).toFixed(2);
       const q = modelQuestions.find((x) => x.key === f.key);
+      const qValid = q?.text?.trim() && (f.status !== 'unclear' || f.key !== 'deadline' || /date/i.test(q.text));
       return {
         key: f.key,
-        text: q?.text?.trim() || `Could you tell us more about the ${labels[f.key].toLowerCase()}?`,
+        text: qValid ? q.text.trim() : DEFAULT_FALLBACK_QUESTION[f.key] || `Could you tell us more about the ${labels[f.key].toLowerCase()}?`,
         reason:
           q?.reason?.trim() ||
           (f.status === 'missing' ? `${labels[f.key]} is not mentioned in the request.` : `${labels[f.key]} is only partly described.`),
@@ -113,6 +174,32 @@ export function rankQuestions(fields, modelQuestions, settings, labels) {
     });
   scored.sort((a, b) => b.score - a.score || order.indexOf(a.key) - order.indexOf(b.key));
   return scored.slice(0, settings.maxQuestions);
+}
+
+export const isEmptyBrief = (fields) => !fields?.length || fields.every((f) => f.status === 'missing');
+
+export function buildBriefTitle(text, fields, maxLen = 60) {
+  const deliv = fields?.find((f) => f.key === 'deliverable');
+  let candidate = deliv && deliv.status !== 'missing' && deliv.value?.trim() ? deliv.value.trim() : '';
+
+  if (!candidate) {
+    const lines = String(text || '')
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter((l) => l && !/^(from|date|to|cc|bcc|sent)\s*:/i.test(l));
+    const joined = lines.join(' ').replace(/\s+/g, ' ').trim();
+    const sentMatch = joined.match(/^(.+?[.!?])(?:\s|$)/);
+    candidate = sentMatch ? sentMatch[1].trim() : joined;
+  }
+
+  candidate = candidate.replace(/\s+/g, ' ').trim();
+  if (!candidate) return 'Untitled brief';
+  if (candidate.length <= maxLen) return candidate;
+
+  const sliced = candidate.slice(0, maxLen);
+  const space = sliced.lastIndexOf(' ');
+  const cut = space > 0 ? sliced.slice(0, space) : sliced;
+  return cut.replace(/[,;:\-\s]+$/, '') || sliced;
 }
 
 export const countStatuses = (fields) => ({

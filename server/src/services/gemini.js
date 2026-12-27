@@ -60,10 +60,10 @@ Status rules:
 - missing: not stated at all.
 
 Strict rules that often cause mistakes:
-- A relative or fuzzy time ("by the end of next month", "soon", "asap", "in a few weeks", "next quarter") is NEVER a confirmed deadline. Mark deadline unclear. Only an explicit calendar date or a fixed duration with a known start (for example "on 15 March", "delivery in 6 weeks") is confirmed.
-- A feature category without the specific provider or kind ("payment integration" without saying which payment service, "social login" without which networks, "analytics", "shipping", "email service") is unclear, not confirmed. Name the missing detail in the question.
+- A relative or fuzzy time ("by the end of next month", "soon", "asap", "in a few weeks", "next quarter") or a duration ("delivery in 6 weeks", "within 2 weeks") is NEVER a confirmed deadline. Mark deadline unclear. Only a real calendar date (for example "on 15 March", "March 15, 2027", "15/03/2027", "2027-03-15") is confirmed.
+- A feature category without the specific provider or kind ("payment integration" without saying Razorpay/Stripe/PayPal/etc., "social login" without Google/Facebook/Apple, "shipping", "analytics", "email service", "SMS", "maps") is unclear, not confirmed. Name the missing detail in the question.
 - Adjectives such as "modern", "clean", "simple", "nice", "professional" alone make style unclear, not confirmed. Confirmed style needs concrete references (named sites, colours, brand guide).
-- "some pages", "a few pages", "standard pages" make pages unclear. Pages are confirmed only when they are listed or counted.
+- "some pages", "a few pages", "standard pages" make pages unclear. Pages are confirmed only when pages are counted or at least two are named.
 - If nobody is said to provide the content, content is missing. If the client says "you can write it" or "I will send photos", that is confirmed.
 - Responsibilities and done are rarely stated. Mark them missing unless the text actually says it.
 
@@ -94,7 +94,9 @@ function mapError(e) {
   return new AppError(502, 'AI_UNAVAILABLE', 'Could not reach the AI. Try again.');
 }
 
-async function callOnce(contents) {
+const TOTAL_BUDGET_MS = 45_000;
+
+async function callOnce(contents, timeoutMs) {
   const call = ai.models.generateContent({
     model: env.geminiModel,
     contents,
@@ -106,7 +108,7 @@ async function callOnce(contents) {
       maxOutputTokens: 8192,
     },
   });
-  const timeout = new Promise((_, rej) => setTimeout(() => rej(new Error('GEMINI_TIMEOUT')), env.geminiTimeout));
+  const timeout = new Promise((_, rej) => setTimeout(() => rej(new Error('GEMINI_TIMEOUT')), timeoutMs));
   const resp = await Promise.race([call, timeout]);
   if (resp.promptFeedback?.blockReason || resp.candidates?.[0]?.finishReason === 'SAFETY') {
     throw new AppError(422, 'AI_BLOCKED', 'This text could not be analyzed.');
@@ -114,14 +116,18 @@ async function callOnce(contents) {
   return resp.text;
 }
 
-/** Returns validated model output. Retries once on 429/5xx/timeout/invalid output. */
+/** Returns validated model output. Retries once on 429/5xx/timeout/invalid output within TOTAL_BUDGET_MS. */
 export async function generateBrief(contents) {
   await acquire();
+  const deadline = Date.now() + TOTAL_BUDGET_MS;
   try {
     let lastErr;
     for (let attempt = 0; attempt < 2; attempt++) {
+      const remaining = deadline - Date.now();
+      if (remaining <= 1500) break;
+      const attemptTimeout = attempt === 0 ? Math.min(env.geminiTimeout, 22_000, remaining) : Math.min(env.geminiTimeout, remaining);
       try {
-        const raw = await callOnce(contents);
+        const raw = await callOnce(contents, attemptTimeout);
         let json;
         try {
           json = JSON.parse(raw);
@@ -139,7 +145,7 @@ export async function generateBrief(contents) {
         lastErr = mapError(e);
         const status = e?.status;
         if (status && status < 500 && status !== 429) break; // bad key / bad request: no point retrying
-        if (attempt === 0) await sleep(1500);
+        if (attempt === 0 && deadline - Date.now() > 4000) await sleep(1500);
       }
     }
     if (process.env.NODE_ENV !== 'production' && lastErr) console.error('[gemini]', lastErr.code);

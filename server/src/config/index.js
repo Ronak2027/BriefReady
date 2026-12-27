@@ -44,3 +44,41 @@ export const DEFAULT_SETTINGS = {
   maxQuestions: 7,
 };
 
+export const FEATURE_CATEGORIES = [
+  {
+    category: 'payment',
+    categoryPattern: /\b(payments?|payment\s+gateway|payment\s+integration|checkout|billing)\b/i,
+    providers: ['razorpay', 'stripe', 'paypal', 'phonepe', 'paytm', 'cash on delivery', 'cod', 'upi', 'square', 'braintree', 'adyen', 'mollie', 'payu', 'cashfree'],
+  },
+  {
+    category: 'social login',
+    categoryPattern: /\b(social\s+login|oauth|sso|single\s+sign[\s-]on|sign\s+in\s+with\s+social)\b/i,
+    providers: ['google', 'facebook', 'apple', 'github', 'twitter', 'linkedin', 'microsoft', 'discord'],
+  },
+  {
+    category: 'shipping',
+    categoryPattern: /\b(shipping|delivery\s+integration|courier|logistics|shipment\s+tracking)\b/i,
+    providers: ['shiprocket', 'delhivery', 'fedex', 'ups', 'dhl', 'usps', 'blue dart', 'bluedart', 'aramex', 'dtdc'],
+  },
+  {
+    category: 'analytics',
+    categoryPattern: /\b(analytics|tracking|metrics|telemetry)\b/i,
+    providers: ['google analytics', 'ga4', 'mixpanel', 'amplitude', 'posthog', 'plausible', 'segment', 'hotjar', 'matomo'],
+  },
+  {
+    category: 'email',
+    categoryPattern: /\b(email\s+service|email\s+notifications?|transactional\s+email|newsletter|email\s+integration)\b/i,
+    providers: ['sendgrid', 'mailgun', 'postmark', 'resend', 'amazon ses', 'ses', 'mailchimp', 'klaviyo', 'brevo', 'smtp'],
+  },
+  {
+    category: 'sms',
+    categoryPattern: /\b(sms|text\s+notifications?|otp\s+via\s+sms)\b/i,
+    providers: ['twilio', 'vonage', 'messagebird', 'msg91', 'gupshup', 'aws sns', 'sns', 'plivo'],
+  },
+  {
+    category: 'maps',
+    categoryPattern: /\b(maps?|geolocation|location\s+picker|map\s+integration)\b/i,
+    providers: ['google maps', 'mapbox', 'leaflet', 'openstreetmap', 'apple maps', 'here maps'],
+  },
+];
+

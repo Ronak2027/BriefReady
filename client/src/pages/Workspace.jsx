@@ -8,6 +8,43 @@ import { Button, BriefStatusBadge, ConfirmDialog, ErrorState, Logo, Menu, Modal 
 import { AnalysisOverview, BriefFieldCard, CompletenessChecklist, InputPanel, LoadingResult, QuestionsPanel, RequestViewer, MAX_CHARS } from '../components/workspace';
 import { briefToText, copyText, cx, countsOf, download, FIELD_KEYS } from '../lib/utils';
 
+const GUEST_STORAGE_KEY = 'briefready.guest.v1';
+
+function readGuestState() {
+  try {
+    const raw = window.sessionStorage.getItem(GUEST_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return null;
+    const hasValidData = parsed.data && Array.isArray(parsed.data.fields) && Array.isArray(parsed.data.questions);
+    return {
+      text: typeof parsed.text === 'string' ? parsed.text : '',
+      data: hasValidData ? parsed.data : null,
+      phase: hasValidData && parsed.phase === 'result' ? 'result' : parsed.phase === 'empty' ? 'empty' : 'input',
+      limitNote: typeof parsed.limitNote === 'number' ? parsed.limitNote : null,
+      dirty: !!parsed.dirty,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function writeGuestState(state) {
+  try {
+    window.sessionStorage.setItem(GUEST_STORAGE_KEY, JSON.stringify(state));
+  } catch {
+    // ignore blocked or full sessionStorage
+  }
+}
+
+function clearGuestState() {
+  try {
+    window.sessionStorage.removeItem(GUEST_STORAGE_KEY);
+  } catch {
+    // ignore blocked sessionStorage
+  }
+}
+
 const statusOf = (fields) => { const c = countsOf(fields); return c.missing === 0 && c.unclear === 0 ? 'completed' : c.confirmed === 0 ? 'draft' : 'needs_review'; };
 
 function GuestHeader() {
@@ -28,26 +65,34 @@ export default function Workspace({ guest = false }) {
   const { user } = useAuth();
   const signedIn = !!user && !guest;
 
-  const [text, setText] = useState('');
+  const savedGuest = guest ? readGuestState() : null;
+  const [text, setText] = useState(savedGuest?.text || '');
   const [title, setTitle] = useState('');
   const [save, setSave] = useState(true);
   const [samples, setSamples] = useState([]);
-  const [phase, setPhase] = useState('input'); // input | loading | result | error
+  const [phase, setPhase] = useState(savedGuest?.phase || 'input'); // input | loading | result | empty | error
   const [loadError, setLoadError] = useState('');
   const [inputError, setInputError] = useState('');
-  const [data, setData] = useState(null);
+  const [data, setData] = useState(savedGuest?.data || null);
   const [activeKey, setActiveKey] = useState(null);
   const [pulseKey, setPulseKey] = useState(null);
-  const [dirty, setDirty] = useState(false);
+  const [dirty, setDirty] = useState(savedGuest?.dirty || false);
   const [saving, setSaving] = useState(false);
-  const [limitNote, setLimitNote] = useState(null);
+  const [limitNote, setLimitNote] = useState(savedGuest?.limitNote ?? null);
   const [delOpen, setDelOpen] = useState(false);
   const [delBusy, setDelBusy] = useState(false);
   const [renaming, setRenaming] = useState(false);
   const [newTitle, setNewTitle] = useState('');
   const abort = useRef(null);
+  const submittingRef = useRef(false);
+  const reqSeqRef = useRef(0);
   const dataRef = useRef(null);
   dataRef.current = data;
+
+  useEffect(() => {
+    if (!guest || phase === 'loading') return;
+    writeGuestState({ text, data, phase, limitNote, dirty });
+  }, [guest, text, data, phase, limitNote, dirty]);
 
   useEffect(() => { api.samples().then((d) => setSamples(d.items)).catch(() => {}); }, []);
 
@@ -66,25 +111,44 @@ export default function Workspace({ guest = false }) {
 
   /* analyse */
   const analyze = async () => {
+    if (submittingRef.current) return;
     setInputError('');
     if (!text.trim()) return setInputError('Paste a client request first.');
+    submittingRef.current = true;
+    const seq = ++reqSeqRef.current;
     const ctrl = new AbortController();
     abort.current = ctrl;
     setPhase('loading');
     try {
       const r = await api.analyze({ text, title: title || undefined, save: signedIn ? save : false }, ctrl.signal);
+      if (seq !== reqSeqRef.current) return;
       const res = r.result;
-      setData({ id: r.briefId, title: title || text.replace(/\s+/g, ' ').slice(0, 60), requestText: text, fields: res.fields, questions: res.questions, vagueSpans: res.vagueSpans, model: res.model, createdAt: new Date().toISOString() });
+      if (res.empty || res.fields.every((f) => f.status === 'missing')) {
+        setData(null);
+        setLimitNote(guest ? r.remaining : null);
+        setPhase('empty');
+        setDirty(false);
+        return;
+      }
+      setData({ id: r.briefId, title: title || res.title || text.replace(/\s+/g, ' ').slice(0, 60), requestText: text, fields: res.fields, questions: res.questions, vagueSpans: res.vagueSpans, model: res.model, createdAt: new Date().toISOString() });
       setLimitNote(guest ? r.remaining : null);
       setPhase('result'); setDirty(false); setActiveKey(null);
       toast.success('Analysis completed');
       if (r.briefId) nav(`/workspace/${r.briefId}`, { replace: true });
     } catch (e) {
+      if (seq !== reqSeqRef.current) return;
       if (isCancel(e)) { setPhase('input'); return; }
       setInputError(errMsg(e)); setPhase('input'); toast.error(errMsg(e));
+    } finally {
+      if (seq === reqSeqRef.current) submittingRef.current = false;
     }
   };
-  const cancel = () => { abort.current?.abort(); setPhase('input'); };
+  const cancel = () => {
+    reqSeqRef.current++;
+    submittingRef.current = false;
+    abort.current?.abort();
+    setPhase('input');
+  };
 
   /* edits */
   const patchField = (key, p) => {
@@ -142,7 +206,7 @@ export default function Workspace({ guest = false }) {
   };
   const exportMd = () => { download(`${(data.title || 'brief').replace(/[^\w-]+/g, '-').slice(0, 50)}.md`, briefToText(data.title, data.fields, data.questions)); toast.success('Brief downloaded'); };
   const copyBrief = async () => { (await copyText(briefToText(data.title, data.fields, data.questions))) ? toast.success('Brief copied to clipboard') : toast.error('Could not copy'); };
-  const reset = () => { if (guest) { setData(null); setPhase('input'); setDirty(false); } else nav('/workspace/new'); };
+  const reset = () => { if (guest) { clearGuestState(); setData(null); setPhase('input'); setDirty(false); setInputError(''); } else nav('/workspace/new'); };
 
   const hasResult = phase === 'result' && data;
   const busyLoad = phase === 'loading' && !!id && id !== 'new' && !data;
@@ -161,7 +225,7 @@ export default function Workspace({ guest = false }) {
 
       {phase === 'error' && <div className="card"><ErrorState message={loadError} onRetry={() => load(id)} /></div>}
 
-      {!busyLoad && phase !== 'error' && (
+      {!busyLoad && phase !== 'error' && phase !== 'empty' && (
         <InputPanel text={text} setText={setText} title={title} setTitle={setTitle} save={save} setSave={setSave} canSave={signedIn && !hasResult}
           onAnalyze={analyze} loading={phase === 'loading'} onCancel={cancel} samples={samples} error={inputError} collapsed={hasResult} onExpand={reset} />
       )}
@@ -171,6 +235,18 @@ export default function Workspace({ guest = false }) {
       )}
 
       {phase === 'loading' && <LoadingResult />}
+
+      {phase === 'empty' && (
+        <div className="card flex flex-col items-center px-6 py-12 text-center">
+          <p className="text-base font-semibold text-ink">We could not find a project request in this text</p>
+          <p className="mt-1.5 max-w-md text-sm text-muted">Paste a real client message describing what needs to be built, or try one of the built-in samples.</p>
+          <div className="mt-5 flex flex-wrap items-center justify-center gap-2">
+            <Button onClick={() => setPhase('input')}>Edit text</Button>
+            <Menu align="left" label="Try a sample" trigger={<span className="btn-secondary cursor-pointer">Try a sample</span>}
+              items={(samples.length ? samples : [{ id: 'none', title: 'No samples available', text: '' }]).map((s) => ({ label: s.title, disabled: !s.text, onClick: () => { setText(s.text); setInputError(''); setPhase('input'); } }))} />
+          </div>
+        </div>
+      )}
 
       {hasResult && (
         <>

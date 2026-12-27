@@ -123,8 +123,16 @@ r.patch(
     for (const e of d.fields || []) {
       const f = b.fields.find((x) => x.key === e.key);
       if (!f) continue;
+      const nextStatus = e.status ?? f.status;
+      const nextValue = (e.value !== undefined ? e.value : f.value).trim();
+      if (nextStatus === 'confirmed' && !nextValue) {
+        throw new AppError(400, 'VALIDATION_ERROR', 'Confirmed fields must have a value.');
+      }
+      if (nextStatus === 'missing' && nextValue) {
+        throw new AppError(400, 'VALIDATION_ERROR', 'Missing fields cannot have a value.');
+      }
       if (e.status) f.status = e.status;
-      if (e.value !== undefined) f.value = e.value;
+      if (e.value !== undefined) f.value = nextValue;
       f.edited = f.status !== f.aiStatus || f.value !== f.aiValue;
     }
     for (const e of d.questions || []) {

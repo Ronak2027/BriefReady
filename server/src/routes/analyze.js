@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { Brief, AnalysisLog } from '../models/index.js';
 import { AppError, parse, wrap, hashIp, clientIp } from '../utils/index.js';
 import { optionalAuth } from '../middleware/index.js';
-import { getSettings } from '../services/core.js';
+import { getSettings, buildBriefTitle, isEmptyBrief } from '../services/core.js';
 import { analyzeText } from '../services/analysis.js';
 import { MODEL } from '../services/gemini.js';
 
@@ -43,15 +43,16 @@ r.post(
       throw e;
     }
 
+    const empty = isEmptyBrief(result.fields);
+    const title = d.title || buildBriefTitle(d.text, result.fields);
     let briefId = null;
-    const save = !!user && d.save !== false;
+    const save = !!user && d.save !== false && !empty;
     if (save) {
-      const title = d.title || d.text.replace(/\s+/g, ' ').slice(0, 60);
       const brief = await Brief.create({ userId: user._id, title, requestText: d.text, ...result });
       briefId = brief._id;
     }
     await AnalysisLog.create({ userId: user?._id ?? null, ipHash, result: 'ok', latencyMs: Date.now() - started, inputLength: d.text.length, model: MODEL, saved: save });
-    res.json({ result: { ...result, requestText: d.text }, briefId, remaining: Math.max(0, limit - used - 1), limit });
+    res.json({ result: { ...result, title, empty, requestText: d.text }, briefId, remaining: Math.max(0, limit - used - 1), limit });
   }),
 );
 

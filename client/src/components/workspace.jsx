@@ -25,7 +25,12 @@ export function InputPanel({ text, setText, title, setTitle, save, setSave, canS
           className={cx('w-full resize-y rounded-lg border bg-white p-3 pb-8 font-mono text-[13px] leading-6 placeholder:text-faint focus:outline-none focus:ring-2 disabled:bg-soft', over ? 'border-bad focus:ring-red-200' : 'border-line focus:border-brand focus:ring-brand-ring')} />
         <span className={cx('pointer-events-none absolute bottom-2.5 right-3 text-xs', over ? 'font-semibold text-bad' : 'text-faint')}>{text.length.toLocaleString()} / {MAX_CHARS.toLocaleString()}</span>
       </div>
-      {error && <p role="alert" className="mt-2 text-[13px] text-bad">{error}</p>}
+      {error && (
+        <div role="alert" className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-red-200 bg-bad-tint px-3 py-2 text-[13px] text-bad-ink">
+          <span>{error}</span>
+          {!loading && <Button size="sm" variant="secondary" onClick={onAnalyze}>Try again</Button>}
+        </div>
+      )}
       <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2">
           {loading ? (
@@ -125,11 +130,26 @@ export function AnalysisOverview({ fields }) {
 export function BriefFieldCard({ field, pulse, active, onSelectQuote, onChange }) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState({ value: field.value, status: field.status });
+  const [fieldError, setFieldError] = useState('');
   const [open, setOpen] = useState(false);
-  useEffect(() => { if (!editing) setDraft({ value: field.value, status: field.status }); }, [field.value, field.status, editing]);
+  useEffect(() => { if (!editing) { setDraft({ value: field.value, status: field.status }); setFieldError(''); } }, [field.value, field.status, editing]);
   const long = field.value.length > 170;
   const show = field.value || 'To be confirmed';
   const edited = field.status !== field.aiStatus || field.value !== field.aiValue;
+  const addedByUser = !!field.value && !field.quote;
+
+  const saveEdit = () => {
+    const trimmed = draft.value.trim();
+    if (draft.status === 'confirmed' && !trimmed) {
+      return setFieldError('Enter a value before marking this field as Confirmed.');
+    }
+    if (draft.status === 'missing' && trimmed) {
+      return setFieldError('Missing fields cannot have a value. Clear the text or choose Confirmed or Unclear.');
+    }
+    setFieldError('');
+    onChange({ status: draft.status, value: trimmed });
+    setEditing(false);
+  };
 
   return (
     <div id={`field-${field.key}`} className={cx('card scroll-mt-24 p-4 transition-colors duration-150', pulse && 'animate-pulseField border-brand', active && !pulse && 'border-indigo-300')}>
@@ -138,6 +158,7 @@ export function BriefFieldCard({ field, pulse, active, onSelectQuote, onChange }
           <h3 className="text-sm font-semibold">{FIELD_LABELS[field.key]}</h3>
           <StatusBadge status={field.status} />
           {edited && <span className="rounded-full bg-brand-tint px-2 py-0.5 text-[11px] font-semibold text-brand">Edited</span>}
+          {addedByUser && <span className="rounded-full border border-indigo-100 bg-brand-tint px-2 py-0.5 text-[11px] font-medium text-brand">Added by you</span>}
         </div>
         <div className="flex shrink-0 items-center">
           {edited && !editing && <button className="icon-btn !h-8 !w-8" title="Reset to the verified AI value" aria-label={`Reset ${FIELD_LABELS[field.key]}`} onClick={() => onChange({ status: field.aiStatus, value: field.aiValue })}><RotateCcw className="h-4 w-4" /></button>}
@@ -147,14 +168,21 @@ export function BriefFieldCard({ field, pulse, active, onSelectQuote, onChange }
 
       {editing ? (
         <div className="mt-3 space-y-3">
-          <textarea autoFocus rows={3} value={draft.value} onChange={(e) => setDraft({ ...draft, value: e.target.value })} aria-label={`${FIELD_LABELS[field.key]} value`} maxLength={2000}
+          <textarea autoFocus rows={3} value={draft.value}
+            onChange={(e) => {
+              const v = e.target.value;
+              setFieldError('');
+              setDraft((cur) => ({ ...cur, value: v, status: cur.status === 'missing' && v.trim() ? 'confirmed' : cur.status }));
+            }}
+            aria-label={`${FIELD_LABELS[field.key]} value`} maxLength={2000}
             className="w-full resize-y rounded-lg border border-line p-2.5 text-sm focus:border-brand focus:outline-none focus:ring-2 focus:ring-brand-ring" placeholder="To be confirmed" />
-          <div className="max-w-[200px]"><Select aria-label="Status" value={draft.status} onChange={(e) => setDraft({ ...draft, status: e.target.value })} className="!h-9 text-[13px]">
+          <div className="max-w-[200px]"><Select aria-label="Status" value={draft.status} onChange={(e) => { setFieldError(''); setDraft({ ...draft, status: e.target.value }); }} className="!h-9 text-[13px]">
             {['confirmed', 'unclear', 'missing'].map((s) => <option key={s} value={s}>{STATUS_LABEL[s]}</option>)}
           </Select></div>
+          {fieldError && <p role="alert" className="text-xs text-bad">{fieldError}</p>}
           <div className="flex gap-2">
-            <Button size="sm" icon={Check} onClick={() => { onChange({ status: draft.status, value: draft.value.trim() }); setEditing(false); }}>Save</Button>
-            <Button size="sm" variant="secondary" onClick={() => setEditing(false)}>Cancel</Button>
+            <Button size="sm" icon={Check} onClick={saveEdit}>Save</Button>
+            <Button size="sm" variant="secondary" onClick={() => { setFieldError(''); setEditing(false); }}>Cancel</Button>
           </div>
         </div>
       ) : (
