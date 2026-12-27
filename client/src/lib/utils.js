@@ -112,6 +112,26 @@ export function download(filename, text, type = 'text/markdown') {
 }
 
 export const cx = (...c) => c.filter(Boolean).join(' ');
+
+export function buildWorkspaceData(r, fallbackTitle = '', fallbackText = '', fallbackMsgs = []) {
+  const res = r?.result || r || {};
+  return {
+    id: r?.briefId ?? res.id ?? null,
+    title: fallbackTitle || res.title || String(fallbackText || '').replace(/\s+/g, ' ').slice(0, 60),
+    requestText: res.requestText || fallbackText,
+    messages: res.messages || fallbackMsgs,
+    fields: res.fields || [],
+    questions: res.questions || [],
+    answeredQuestions: res.answeredQuestions || [],
+    conflicts: res.conflicts || [],
+    vagueSpans: res.vagueSpans || [],
+    vagueSpansByMsg: res.vagueSpansByMsg || {},
+    model: res.model,
+    createdAt: res.createdAt || new Date().toISOString(),
+    lastSnapshot: res.lastSnapshot || null,
+  };
+}
+
 export const GUEST_STORAGE_KEY = 'briefready.guest.v2';
 const VALID_STATUSES = new Set(['confirmed', 'unclear', 'missing']);
 const VALID_KEYS = new Set(FIELD_KEYS);

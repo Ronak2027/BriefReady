@@ -16,7 +16,7 @@ const { User, Brief, AppSetting } = await import('../src/models/index.js');
 const { signToken, COOKIE } = await import('../src/middleware/index.js');
 const { ai } = await import('../src/services/gemini.js');
 const { verifyConflicts, applyConflictEffects, resolveConflict, normaliseBrief, mergeReply, clearCaches } = await import('../src/services/core.js');
-const { briefToText, parseGuestState } = await import('../../client/src/lib/utils.js');
+const { briefToText, buildWorkspaceData, parseGuestState } = await import('../../client/src/lib/utils.js');
 const { FIELD_KEYS, DEFAULT_SETTINGS } = await import('../src/config/index.js');
 
 const bakeryMsg1 = 'I want a simple one-page site for my bakery. It should have a shop, a blog, customer login, table booking and a separate gallery page. Launch on 15 January 2027. We will send the photos.';
@@ -391,6 +391,156 @@ test('Phase 4 review findings 1-9: overlap history, reply negation, dismissed pe
     assert.equal(guestReplyRes.result.conflicts.length, 1);
     assert.equal(guestReplyRes.result.conflicts[0].status, 'first');
     assert.equal(guestReplyRes.result.conflicts[0].decidedByUser, true);
+  } finally {
+    srv.close();
+    await mongoose.disconnect();
+    await mem.stop();
+  }
+});
+
+test('Phase 4 final findings 1-7: buildWorkspaceData keeps conflicts, no false edited, PATCH preserves conflict-lowered fields, no duplicate c2 on unrelated reply, pages restored on negation, rejectedByUser saved/reloaded, and 1 question per conflict', async (t) => {
+  // 1: buildWorkspaceData keeps messages, fields, questions, conflicts, vagueSpans, vagueSpansByMsg
+  const mapped = buildWorkspaceData(
+    {
+      briefId: 'b1',
+      result: {
+        title: 'Bakery',
+        requestText: bakeryMsg1,
+        messages: [{ id: 'm1', text: bakeryMsg1 }],
+        fields: makeFields(),
+        questions: [{ key: 'pages', text: 'Q?' }],
+        conflicts: [{ id: 'c1', fieldKeys: ['deliverable', 'pages'], status: 'open' }],
+        vagueSpans: [{ term: 'simple', start: 0, end: 6 }],
+        vagueSpansByMsg: { m1: [{ term: 'simple', start: 0, end: 6 }] },
+      },
+    },
+    '',
+    bakeryMsg1,
+    [],
+  );
+  assert.equal(mapped.conflicts.length, 1);
+  assert.equal(mapped.vagueSpans.length, 1);
+  assert.ok(mapped.vagueSpansByMsg.m1.length === 1);
+
+  // 2 & 7: conflict lowers deliverable & pages without setting edited, and shows only 1 question for the conflict while pre-existing unclear keeps its own
+  const msgs = [{ id: 'm1', order: 0, sender: 'Client', role: 'client', text: bakeryMsg1 }];
+  const fInit = makeFields({
+    deliverable: { status: 'confirmed', value: 'One-page site', evidence: [{ messageId: 'm1', quote: 'simple one-page site for my bakery', start: 9, end: 42 }], aiStatus: 'confirmed', aiValue: 'One-page site' },
+    pages: { status: 'confirmed', value: 'Shop, blog', evidence: [{ messageId: 'm1', quote: 'a shop, a blog, customer login, table booking and a separate gallery page', start: 58, end: 131 }], aiStatus: 'confirmed', aiValue: 'Shop, blog' },
+    style: { status: 'unclear', value: 'Simple', evidence: [{ messageId: 'm1', quote: 'simple', start: 9, end: 15 }], aiStatus: 'unclear', aiValue: 'Simple' },
+  });
+  const cInit = verifyConflicts(msgs, [], fInit);
+  const appInit = applyConflictEffects(fInit, cInit, [], DEFAULT_SETTINGS);
+  assert.equal(appInit.fields.find((f) => f.key === 'deliverable').edited, false);
+  assert.equal(appInit.fields.find((f) => f.key === 'deliverable').aiStatus, 'unclear');
+  assert.equal(appInit.questions.filter((q) => q.key === 'deliverable' || q.key === 'pages').length, 1);
+  assert.ok(appInit.questions.some((q) => q.key === 'style')); // pre-existing unclear keeps its own question
+
+  // 3 & 4: unrelated reply does not duplicate c1 into c2; negation reply restores pages from before conflict
+  const unrelatedMerged = mergeReply(
+    { messages: msgs, ...appInit },
+    {
+      messages: [...msgs, { id: 'm2', order: 1, sender: 'Client', role: 'client', text: 'My phone number is 98765.' }],
+      fields: appInit.fields,
+      conflicts: verifyConflicts(
+        [...msgs, { id: 'm2', order: 1, sender: 'Client', role: 'client', text: 'My phone number is 98765.' }],
+        [],
+        appInit.fields,
+        appInit.conflicts,
+      ),
+      questions: [],
+    },
+    ['m2'],
+  );
+  assert.equal(unrelatedMerged.conflicts.length, 1);
+  assert.equal(unrelatedMerged.conflicts[0].id, 'c1');
+
+  const negMerged = mergeReply(
+    { messages: msgs, ...appInit },
+    {
+      messages: [...msgs, { id: 'm2', order: 1, sender: 'Client', role: 'client', text: 'Please make it a multi-page website, not one page.' }],
+      fields: appInit.fields.map((f) =>
+        f.key === 'deliverable' ? { ...f, status: 'confirmed', value: 'Multi-page website', evidence: [{ messageId: 'm2', quote: 'multi-page website', start: 17, end: 35 }] } : f,
+      ),
+      conflicts: [],
+      questions: [],
+    },
+    ['m2'],
+  );
+  assert.equal(negMerged.conflicts.length, 0);
+  assert.equal(negMerged.fields.find((f) => f.key === 'deliverable').status, 'confirmed');
+  assert.equal(negMerged.fields.find((f) => f.key === 'pages').status, 'confirmed');
+
+  // 2 & 5 (HTTP): edit Design Style + autosave all 8 fields -> First is right still updates Deliverable/Pages and persists rejectedByUser on reload & guest reply
+  const mem = await MongoMemoryServer.create();
+  await mongoose.connect(mem.getUri('briefready_p4_final'));
+  const srv = app.listen(0);
+  const url = `http://127.0.0.1:${srv.address().port}`;
+  try {
+    const user = await User.create({ name: 'User F', email: 'f@test.dev', passwordHash: 'h', role: 'user', isActive: true });
+    const cookie = `${COOKIE}=${signToken(user)}`;
+    await AppSetting.findOneAndUpdate({ key: 'main' }, { maxChars: 20000, maxMessages: 20, userAnalysesPerDay: 100, guestAnalysesPerHour: 30 }, { upsert: true });
+    clearCaches();
+
+    const saved = await Brief.create({
+      userId: user._id,
+      title: 'Bakery',
+      requestText: bakeryMsg1,
+      messages: msgs,
+      fields: appInit.fields,
+      conflicts: appInit.conflicts,
+      questions: appInit.questions,
+      counts: appInit.counts,
+    });
+
+    // Simulate autosave sending all 8 fields when only style was edited
+    const patchRes = await fetch(`${url}/api/briefs/${saved._id}`, {
+      method: 'PATCH',
+      headers: { cookie, 'content-type': 'application/json' },
+      body: JSON.stringify({
+        fields: appInit.fields.map((f) =>
+          f.key === 'style' ? { key: 'style', status: 'confirmed', value: 'Warm rustic' } : { key: f.key, status: f.status, value: f.value },
+        ),
+      }),
+    }).then((r) => r.json());
+    assert.equal(patchRes.brief.fields.find((f) => f.key === 'deliverable').edited, false);
+
+    // First is right still updates Deliverable & Pages and persists rejectedByUser
+    const firstRes = await fetch(`${url}/api/briefs/${saved._id}/conflict`, {
+      method: 'POST',
+      headers: { cookie, 'content-type': 'application/json' },
+      body: JSON.stringify({ conflictId: 'c1', choice: 'first' }),
+    }).then((r) => r.json());
+    assert.equal(firstRes.brief.fields.find((f) => f.key === 'deliverable').status, 'confirmed');
+    assert.equal(firstRes.brief.fields.find((f) => f.key === 'pages').status, 'missing');
+    assert.equal(firstRes.brief.fields.find((f) => f.key === 'pages').history[0].rejectedByUser, true);
+
+    const reloaded = await fetch(`${url}/api/briefs/${saved._id}`, { headers: { cookie } }).then((r) => r.json());
+    assert.equal(reloaded.brief.fields.find((f) => f.key === 'pages').history[0].rejectedByUser, true);
+
+    // Guest reply preserves rejectedByUser
+    t.mock.method(ai.models, 'generateContent', async () => ({
+      text: JSON.stringify({
+        fields: FIELD_KEYS.map((key) => ({ key, status: 'missing', value: '', evidence: [], history: [], vagueTerms: [] })),
+        questions: [],
+        conflicts: [],
+      }),
+    }));
+    const gReply = await fetch(`${url}/api/analyze/reply`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        replyText: 'Thanks',
+        brief: {
+          messages: msgs,
+          fields: firstRes.brief.fields,
+          questions: firstRes.brief.questions,
+          answeredQuestions: [],
+          conflicts: firstRes.brief.conflicts,
+        },
+      }),
+    }).then((r) => r.json());
+    assert.equal(gReply.result.fields.find((f) => f.key === 'pages').history[0].rejectedByUser, true);
   } finally {
     srv.close();
     await mongoose.disconnect();

@@ -118,7 +118,7 @@ r.post(
       value: z.string().max(2000).default(''),
       quote: z.string().nullable().optional(),
       evidence: z.array(evSchema).default([]),
-      history: z.array(z.object({ value: z.string(), status: z.enum(STATUSES), evidence: z.array(evSchema).default([]) })).default([]),
+      history: z.array(z.object({ value: z.string(), status: z.enum(STATUSES), evidence: z.array(evSchema).default([]), rejectedByUser: z.boolean().optional() })).default([]),
       vagueTerms: z.array(z.string()).default([]),
       edited: z.boolean().optional(),
       aiStatus: z.enum(STATUSES).optional(),

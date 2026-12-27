@@ -6,7 +6,7 @@ import { api, errMsg, isCancel } from '../lib/api';
 import { useAuth } from '../context/Auth';
 import { Button, BriefStatusBadge, ConfirmDialog, ErrorState, Logo, Menu, Modal } from '../components/ui';
 import { AnalysisOverview, AnsweredQuestionsPanel, BriefFieldCard, CompletenessChecklist, ConflictsPanel, DEFAULT_MAX_CHARS, InputPanel, LoadingResult, QuestionsPanel, ReplyPanel, RequestViewer, ThreadReviewPanel } from '../components/workspace';
-import { briefToText, copyText, cx, countsOf, download, FIELD_KEYS, GUEST_STORAGE_KEY, parseGuestState } from '../lib/utils';
+import { briefToText, buildWorkspaceData, copyText, cx, countsOf, download, FIELD_KEYS, GUEST_STORAGE_KEY, parseGuestState } from '../lib/utils';
 import { resolveConflict } from '../lib/conflictLogic';
 import { parseThread } from '../lib/thread';
 
@@ -184,18 +184,7 @@ function WorkspaceInner({ guest = false }) {
         setDirty(false);
         return;
       }
-      setData({
-        id: r.briefId,
-        title: title || res.title || text.replace(/\s+/g, ' ').slice(0, 60),
-        requestText: res.requestText || text,
-        messages: res.messages || msgsToSend,
-        fields: res.fields,
-        questions: res.questions,
-        vagueSpans: res.vagueSpans,
-        vagueSpansByMsg: res.vagueSpansByMsg,
-        model: res.model,
-        createdAt: new Date().toISOString(),
-      });
+      setData(buildWorkspaceData(r, title, text, msgsToSend));
       setLimitNote(guest ? r.remaining : null);
       setPhase('result'); setDirty(false); setActiveKey(null);
       toast.success('Analysis completed');
@@ -408,6 +397,7 @@ function WorkspaceInner({ guest = false }) {
 
   const resolvePending = async (key, choice) => {
     if (signedIn && data?.id) {
+      if (dirty && !(await persist(true))) return;
       try {
         const r = await api.patchBrief(data.id, { fields: [{ key, resolvePending: choice }] });
         setData(r.brief);
@@ -442,6 +432,7 @@ function WorkspaceInner({ guest = false }) {
   const handleConflictChoice = async (conflictId, choice) => {
     if (!data) return;
     if (signedIn && data.id) {
+      if (dirty && !(await persist(true))) return;
       setConflictBusyId(conflictId);
       try {
         const r = await api.resolveConflict(data.id, { conflictId, choice });

@@ -168,8 +168,10 @@ r.patch(
       const changed = nextStatus !== f.status || nextValue !== f.value;
       if (e.status) f.status = e.status;
       if (e.value !== undefined) f.value = nextValue;
-      f.edited = f.status !== f.aiStatus || f.value !== f.aiValue;
-      if (changed) f.pendingClientUpdate = null;
+      if (changed) {
+        f.edited = f.status !== f.aiStatus || f.value !== f.aiValue;
+        f.pendingClientUpdate = null;
+      }
     }
     for (const e of d.questions || []) {
       const qn = b.questions.find((x) => x.key === e.key);

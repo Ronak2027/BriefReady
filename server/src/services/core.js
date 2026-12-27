@@ -180,23 +180,22 @@ export function verifyThreadFields(messages, modelFields, vagueSpansByMsg = {}) 
   return FIELD_KEYS.map((key) => {
     const f = modelFields.find((x) => x.key === key);
     const base = { key, vagueTerms: [], demoted: false, edited: false, evidence: [], history: [] };
+    let history = [];
+    for (const h of f?.history || []) {
+      if (!h || !h.value?.trim()) continue;
+      const hEv = verifyEvidenceList(h.evidence, msgMap);
+      if (!hEv.length) continue;
+      const hRuled = applyStatusRules({ key, status: h.status || 'confirmed', value: h.value, evidence: hEv, quote: hEv[0].quote });
+      history.push({ value: h.value, status: hRuled.status, evidence: hEv, ...(h.rejectedByUser ? { rejectedByUser: true } : {}) });
+    }
     if (!f || f.status === 'missing') {
-      return { ...base, status: 'missing', value: '', quote: null, aiStatus: 'missing', aiValue: '' };
+      return { ...base, history, status: 'missing', value: '', quote: null, aiStatus: 'missing', aiValue: '' };
     }
 
     let value = f.value || '';
     let status = f.status;
     const rawEvidence = f.evidence?.length ? f.evidence : f.quote ? [{ messageId: messages[0]?.id, quote: f.quote }] : [];
     let evidence = verifyEvidenceList(rawEvidence, msgMap);
-
-    let history = [];
-    for (const h of f.history || []) {
-      if (!h || !h.value?.trim()) continue;
-      const hEv = verifyEvidenceList(h.evidence, msgMap);
-      if (!hEv.length) continue;
-      const hRuled = applyStatusRules({ key, status: h.status || 'confirmed', value: h.value, evidence: hEv, quote: hEv[0].quote });
-      history.push({ value: h.value, status: hRuled.status, evidence: hEv });
-    }
 
     // 3a: For deadline only, if main evidence spans multiple client messages, keep newest as main & move older to history.
     // For other fields, keep evidence from multiple messages together unless replaced in history.
@@ -403,7 +402,7 @@ export function verifyConflicts(messages, modelConflicts = [], fields = [], exis
   const msgMap = new Map((messages || []).map((m) => [m.id, m]));
   const historyEvs = (fields || []).flatMap((f) => (f.history || []).flatMap((h) => h.evidence || []));
 
-  const nonOpenExisting = (existingConflicts || []).filter((c) => c.status !== 'open' && c.a?.quote && c.b?.quote);
+  const allExisting = (existingConflicts || []).filter((c) => c.a?.quote && c.b?.quote);
   const maxExistingOrder = (ec) => Math.max(msgMap.get(ec.a?.messageId)?.order ?? 0, msgMap.get(ec.b?.messageId)?.order ?? 0);
 
   // Finding 4: monotonic unique IDs above any existing conflict IDs
@@ -415,15 +414,15 @@ export function verifyConflicts(messages, modelConflicts = [], fields = [], exis
 
   const out = [];
 
-  const isSameAsExistingNonOpen = (c) =>
-    nonOpenExisting.some((ec) => {
+  const isSameAsExisting = (c) =>
+    allExisting.some((ec) => {
       const bothOverlap =
         (spansOverlap(c.a, ec.a) && spansOverlap(c.b, ec.b)) ||
         (spansOverlap(c.a, ec.b) && spansOverlap(c.b, ec.a));
       if (bothOverlap) return true;
       if (isOnePageConflict(c) && isOnePageConflict(ec)) {
         const newMaxOrder = Math.max(msgMap.get(c.a.messageId)?.order ?? 0, msgMap.get(c.b.messageId)?.order ?? 0);
-        if (newMaxOrder <= maxExistingOrder(ec)) return true;
+        if (ec.status === 'open' || newMaxOrder <= maxExistingOrder(ec)) return true;
       }
       return false;
     });
@@ -450,7 +449,7 @@ export function verifyConflicts(messages, modelConflicts = [], fields = [], exis
     if (ma.id === mb.id && spansOverlap(a, b)) return;
     // Finding 1: compare against history by message and overlapping positions
     if (historyEvs.some((he) => spansOverlap(a, he)) || historyEvs.some((he) => spansOverlap(b, he))) return;
-    if (isSameAsExistingNonOpen({ a, b }) || isDuplicateInOut({ a, b })) return;
+    if (isSameAsExisting({ a, b }) || isDuplicateInOut({ a, b })) return;
 
     const fieldKeys = (Array.isArray(c.fieldKeys) ? c.fieldKeys : []).filter((k) => FIELD_KEYS.includes(k));
     out.push({
@@ -649,12 +648,13 @@ export function mergeReply(previousBrief, newResult, addedIds = [], settings = D
     return rq;
   });
 
-  // 4.8: Merge conflicts — keep dismissed/resolved conflicts, keep open conflicts if reply didn't settle them, add new conflicts
+  // 4.8: Merge conflicts — keep dismissed/resolved conflicts, keep open conflicts if reply didn't settle them, restore settled fields
   const prevConflicts = Array.isArray(previousBrief.conflicts) ? previousBrief.conflicts : [];
   const replyMsgs = (newResult.messages || previousBrief.messages || []).filter((m) => addedSet.has(m.id));
   const replyRejectsOnePage = replyMsgs.some((m) => m.role === 'client' && ONE_PAGE_REJECT_RE.test(m.text));
 
   const keptConflicts = [];
+  const settledConflicts = [];
   for (const pc of prevConflicts) {
     if (pc.status !== 'open') {
       keptConflicts.push(pc);
@@ -664,13 +664,32 @@ export function mergeReply(previousBrief, newResult, addedIds = [], settings = D
     const onePageSettled = isOnePageConflict(pc) && replyRejectsOnePage;
     if (!anySettledByReply && !onePageSettled) {
       keptConflicts.push(pc);
+    } else {
+      settledConflicts.push(pc);
     }
   }
-  const newConflicts = verifyConflicts(newResult.messages || previousBrief.messages || [], newResult.conflicts || [], fields, keptConflicts);
-  const mergedConflicts = [
-    ...keptConflicts,
-    ...newConflicts,
-  ].slice(0, 5);
+
+  // Finding 4 (new): restore pre-conflict status for fields of a removed conflict that the reply did not change
+  for (const sc of settledConflicts) {
+    for (const k of sc.fieldKeys || []) {
+      if (changedSet.has(k)) continue;
+      const f = fields.find((x) => x.key === k);
+      if (!f || f.edited) continue;
+      const stillInOpen = keptConflicts.some((kc) => kc.status === 'open' && (kc.fieldKeys || []).includes(k));
+      if (!stillInOpen && sc.previousFieldStates?.[k]?.status) {
+        f.status = sc.previousFieldStates[k].status;
+        f.aiStatus = f.status;
+      }
+    }
+  }
+
+  const newConflicts = verifyConflicts(
+    newResult.messages || previousBrief.messages || [],
+    newResult.conflicts || [],
+    fields,
+    [...keptConflicts, ...settledConflicts],
+  );
+  const mergedConflicts = [...keptConflicts, ...newConflicts].slice(0, 5);
 
   const applied = applyConflictEffects(fields, mergedConflicts, questions, settings);
   const finalFields = applied.fields;

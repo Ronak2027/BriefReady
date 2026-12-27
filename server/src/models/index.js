@@ -32,6 +32,7 @@ const historySchema = new Schema(
     value: { type: String, default: '' },
     status: { type: String, enum: STATUSES, required: true },
     evidence: [evidenceSchema],
+    rejectedByUser: { type: Boolean, default: false },
   },
   { _id: false },
 );

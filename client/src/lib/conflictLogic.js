@@ -206,10 +206,11 @@ export function applyConflictEffects(fields, conflicts, modelQuestions = [], set
     }
   }
 
+  const suppressQuestionKeys = new Set();
   for (const c of openConflicts) {
-    // Finding 5: affect ONLY the conflict's own fieldKeys
     const affectedKeys = new Set((c.fieldKeys || []).filter((k) => FIELD_KEYS.includes(k)));
     const prevStates = { ...(c.previousFieldStates || {}) };
+    const qKey = [...affectedKeys][0] || 'pages';
     for (const k of affectedKeys) {
       const f = nextFields.find((x) => x.key === k);
       if (!f || f.edited) continue;
@@ -222,17 +223,31 @@ export function applyConflictEffects(fields, conflicts, modelQuestions = [], set
         };
       }
       if (!truePreConflict[k]) truePreConflict[k] = prevStates[k];
-      if (f.status === 'confirmed') f.status = 'unclear';
+      if (f.status === 'confirmed') {
+        f.status = 'unclear';
+        f.aiStatus = 'unclear';
+      }
+      // Finding 7 (new): while a conflict is open, show only its own question for fields it lowered
+      if (prevStates[k]?.status === 'confirmed' && k !== qKey) {
+        suppressQuestionKeys.add(k);
+      }
     }
     c.previousFieldStates = prevStates;
 
-    const qKey = [...affectedKeys][0] || 'pages';
-    if (c.question && !extraQuestions.some((q) => q.key === qKey && q.text === c.question)) {
-      extraQuestions.unshift({ key: qKey, text: c.question, reason: c.explanation });
+    if (c.question) {
+      const idx = extraQuestions.findIndex((q) => q.key === qKey);
+      const qObj = { key: qKey, text: c.question, reason: c.explanation };
+      if (idx >= 0) extraQuestions[idx] = qObj;
+      else extraQuestions.unshift(qObj);
     }
   }
 
-  const questions = rankQuestions(nextFields, extraQuestions, settings, FIELD_LABELS);
+  const questions = rankQuestions(
+    nextFields.filter((f) => !suppressQuestionKeys.has(f.key)),
+    extraQuestions,
+    settings,
+    FIELD_LABELS,
+  );
   return { fields: nextFields, conflicts, questions, counts: countStatuses(nextFields) };
 }
 
@@ -251,6 +266,8 @@ export function resolveConflict(brief, conflictId, choice, settings = DEFAULT_SE
       f.value = snap.value ?? f.value;
       f.evidence = snap.evidence ?? f.evidence;
       f.history = snap.history ?? f.history;
+      f.aiStatus = f.status;
+      f.aiValue = f.value;
       f.quote = f.evidence[0]?.quote || null;
       f.start = f.evidence[0]?.start;
       f.end = f.evidence[0]?.end;
@@ -268,7 +285,10 @@ export function resolveConflict(brief, conflictId, choice, settings = DEFAULT_SE
       const f = fields.find((x) => x.key === k);
       if (!f || f.edited) continue;
       const stillInOtherOpen = conflicts.some((oc) => oc.id !== c.id && oc.status === 'open' && (oc.fieldKeys || []).includes(k));
-      if (!stillInOtherOpen) f.status = snap.status;
+      if (!stillInOtherOpen) {
+        f.status = snap.status;
+        f.aiStatus = f.status;
+      }
     }
   } else if (choice === 'first' || choice === 'second') {
     c.status = choice;
@@ -293,7 +313,6 @@ export function resolveConflict(brief, conflictId, choice, settings = DEFAULT_SE
       f.start = f.evidence[0]?.start;
       f.end = f.evidence[0]?.end;
       if (f.evidence.length === 0) {
-        // Finding 6: clear value, set to Missing ("To be confirmed"), keep old value under Earlier as "Rejected by you"
         f.value = '';
         f.status = 'missing';
       } else if (f.evidence.some((e) => spansOverlap(e, chosen)) || !hadRejected) {
@@ -303,6 +322,8 @@ export function resolveConflict(brief, conflictId, choice, settings = DEFAULT_SE
           f.status = applyStatusRules({ ...f, status: prevStatus === 'missing' ? 'unclear' : prevStatus }).status;
         }
       }
+      f.aiStatus = f.status;
+      f.aiValue = f.value;
     }
   }
 
