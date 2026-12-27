@@ -513,7 +513,7 @@ function WorkspaceInner({ guest = false }) {
                 {saving ? <><Loader2 className="h-3 w-3 animate-spin" /> Saving…</> : dirty ? 'Unsaved changes' : data.id ? <><Check className="h-3 w-3 text-ok" /> All changes saved</> : 'Not saved - this brief only lives in this tab'}
               </p>
             </div>
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="no-print flex flex-wrap items-center gap-2">
               {signedIn && data.id && <Button icon={Save} onClick={() => persist(false)} loading={saving} disabled={!dirty}>Save Changes</Button>}
               <Menu label="Export" trigger={<span className="btn-secondary cursor-pointer"><Download className="h-4 w-4" /> Export</span>}
                 items={[{ label: 'Download as Markdown', icon: FileText, onClick: exportMd }, { label: 'Copy as text', icon: Copy, onClick: copyBrief }]} />
@@ -565,7 +565,8 @@ function WorkspaceInner({ guest = false }) {
               <CompletenessChecklist fields={data.fields} />
               <QuestionsPanel questions={data.questions} fields={data.fields} onChange={patchQuestion} />
               <AnsweredQuestionsPanel items={data.answeredQuestions || []} />
-              {replyReviewMessages ? (
+              <div className="no-print">
+                {replyReviewMessages ? (
                 <ThreadReviewPanel
                   messages={replyReviewMessages}
                   onChange={setReplyReviewMessages}
@@ -590,10 +591,11 @@ function WorkspaceInner({ guest = false }) {
                   maxMessages={maxMessages}
                 />
               )}
+              </div>
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line pt-5">
+          <div className="no-print flex flex-wrap items-center justify-between gap-3 border-t border-line pt-5">
             <Button variant="ghost" as={Link} to={guest ? '/' : '/dashboard'} icon={ArrowLeft}>{guest ? 'Back to home' : 'Back to Dashboard'}</Button>
             <div className="flex flex-wrap gap-2">
               {signedIn && data.id && <Button icon={Save} onClick={() => persist(false)} loading={saving} disabled={!dirty}>Save Brief</Button>}

@@ -29,3 +29,11 @@
 }
 
 @media (max-width: 767px) { input, select, textarea { font-size: 16px; } }
+
+@media print {
+  header, aside, nav, .no-print { display: none !important; }
+  .print-main { padding-left: 0 !important; }
+  .lg\:sticky { position: static !important; }
+  .card { break-inside: avoid; page-break-inside: avoid; box-shadow: none !important; }
+  body { background: #ffffff !important; }
+}

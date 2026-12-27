@@ -9,6 +9,7 @@ import {
   DATE_PATTERNS,
   extractCalendarDate,
   hasCountedOrMultiplePages,
+  isContradictionQuestion,
   rankQuestions,
   resolveConflict,
   riskBand,
@@ -690,13 +691,18 @@ export function mergeReply(previousBrief, newResult, addedIds = [], settings = D
     [...keptConflicts, ...settledConflicts],
   );
   const mergedConflicts = [...keptConflicts, ...newConflicts].slice(0, 5);
+  const decidedConflicts = mergedConflicts.filter((c) => c.status !== 'open');
 
-  const applied = applyConflictEffects(fields, mergedConflicts, questions, settings);
+  const applied = applyConflictEffects(fields, mergedConflicts, questions.filter((q) => !decidedConflicts.some((dc) => isContradictionQuestion(q, dc))), settings);
   const finalFields = applied.fields;
-  const finalQuestions = applied.questions.map((rq) => {
-    const existing = openMap.get(rq.key);
-    return existing ? { ...rq, text: existing.text, resolved: !!existing.resolved } : rq;
-  });
+  const finalQuestions = applied.questions
+    .filter((rq) => !decidedConflicts.some((dc) => isContradictionQuestion(rq, dc)))
+    .map((rq) => {
+      const existing = openMap.get(rq.key);
+      return existing && !decidedConflicts.some((dc) => isContradictionQuestion(existing, dc))
+        ? { ...rq, text: existing.text, resolved: !!existing.resolved }
+        : rq;
+    });
 
   const counts = countStatuses(finalFields);
   return {

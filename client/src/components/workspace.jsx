@@ -11,7 +11,7 @@ const PLACEHOLDER = 'Example: I need a modern e-commerce website for my clothing
 export function InputPanel({ text, setText, title, setTitle, save, setSave, canSave, onAnalyze, loading, onCancel, samples, error, collapsed, onExpand, maxChars = DEFAULT_MAX_CHARS }) {
   if (collapsed) {
     return (
-      <div className="card flex items-center justify-between gap-3 px-5 py-3">
+      <div className="no-print card flex items-center justify-between gap-3 px-5 py-3">
         <p className="min-w-0 truncate text-[13px] text-muted"><span className="font-semibold text-ink">Request analysed.</span> <span className="font-mono text-xs">{text.slice(0, 90)}{text.length > 90 ? '…' : ''}</span></p>
         <Button variant="secondary" size="sm" onClick={onExpand}>New analysis</Button>
       </div>
@@ -250,7 +250,7 @@ export function BriefFieldCard({ field, messages = [], pulse, active, highlighte
           {edited && <span className="rounded-full bg-brand-tint px-2 py-0.5 text-[11px] font-semibold text-brand">Edited</span>}
           {addedByUser && <span className="rounded-full border border-indigo-100 bg-brand-tint px-2 py-0.5 text-[11px] font-medium text-brand">Added by you</span>}
         </div>
-        <div className="flex shrink-0 items-center">
+        <div className="no-print flex shrink-0 items-center">
           {edited && !editing && <button className="icon-btn !h-8 !w-8" title="Reset to the verified AI value" aria-label={`Reset ${FIELD_LABELS[field.key]}`} onClick={() => onChange({ status: field.aiStatus, value: field.aiValue })}><RotateCcw className="h-4 w-4" /></button>}
           {!editing && <button className="icon-btn !h-8 !w-8" aria-label={`Edit ${FIELD_LABELS[field.key]}`} onClick={() => setEditing(true)}><Pencil className="h-4 w-4" /></button>}
         </div>
@@ -370,7 +370,7 @@ function QuestionCard({ q, rank, field, onChange }) {
             {auto && <span className="text-[11px] text-ok-ink">Field now confirmed</span>}
           </div>
         </div>
-        <div className="flex shrink-0 items-center">
+        <div className="no-print flex shrink-0 items-center">
           <button className="icon-btn !h-8 !w-8" onClick={copy} aria-label={`Copy question ${rank}`} title="Copy"><Copy className="h-4 w-4" /></button>
           {!editing && <button className="icon-btn !h-8 !w-8" onClick={() => { setDraft(q.text); setEditing(true); }} aria-label={`Edit question ${rank}`} title="Edit"><Pencil className="h-4 w-4" /></button>}
           <button className="icon-btn !h-8 !w-8" disabled={auto} onClick={() => onChange({ resolved: !q.resolved })} aria-label={q.resolved ? 'Mark as open' : 'Mark as resolved'} title={q.resolved ? 'Mark as open' : 'Mark as resolved'}>{q.resolved ? <Undo2 className="h-4 w-4" /> : <Check className="h-4 w-4" />}</button>
@@ -388,7 +388,7 @@ export function QuestionsPanel({ questions, fields, onChange }) {
     (await copyText(questionsMessage(open))) ? toast.success('Questions copied to clipboard') : toast.error('Could not copy');
   };
   return (
-    <Card title="Questions to Ask Your Client" subtitle="Resolve the most important unknowns before starting the project." action={<Button size="sm" variant="secondary" icon={Copy} onClick={copyAll}>Copy All Questions</Button>}>
+    <Card title="Questions to Ask Your Client" subtitle="Resolve the most important unknowns before starting the project." action={<span className="no-print"><Button size="sm" variant="secondary" icon={Copy} onClick={copyAll}>Copy All Questions</Button></span>}>
       {questions.length === 0 ? <p className="py-4 text-center text-sm text-muted">Nothing is open - every field is confirmed. No questions needed.</p> : (
         <ol className="space-y-3">{questions.map((q) => {
           const field = fields.find((f) => f.key === q.key);
@@ -501,7 +501,7 @@ export function ConflictsPanel({ conflicts = [], messages = [], onSelectQuote, o
                     ))}
                   </div>
                   {c.question && <p className="mt-3 text-xs text-slate-700"><span className="font-semibold">Question to ask:</span> {c.question}</p>}
-                  <div className="mt-3 flex flex-wrap gap-2">
+                  <div className="no-print mt-3 flex flex-wrap gap-2">
                     <Button size="sm" variant="secondary" loading={busy} onClick={() => onResolve(c.id, 'first')}>First is right</Button>
                     <Button size="sm" variant="secondary" loading={busy} onClick={() => onResolve(c.id, 'second')}>Second is right</Button>
                     <Button size="sm" variant="ghost" loading={busy} onClick={() => onResolve(c.id, 'dismissed')}>Not a conflict</Button>

@@ -80,9 +80,9 @@ export default function AppLayout() {
 
   return (
     <div className="min-h-screen bg-page">
-      <aside className="fixed inset-y-0 left-0 z-30 hidden w-16 border-r border-line md:block lg:w-[248px]"><Sidebar /></aside>
+      <aside className="no-print fixed inset-y-0 left-0 z-30 hidden w-16 border-r border-line md:block lg:w-[248px]"><Sidebar /></aside>
       {drawer && (
-        <div className="fixed inset-0 z-40 md:hidden">
+        <div className="no-print fixed inset-0 z-40 md:hidden">
           <div className="absolute inset-0 bg-slate-900/50" onClick={() => setDrawer(false)} />
           <div className="absolute inset-y-0 left-0 w-[280px] animate-fadeUp border-r border-line shadow-pop">
             <button onClick={() => setDrawer(false)} className="icon-btn absolute right-2 top-3" aria-label="Close menu"><X className="h-4 w-4" /></button>
@@ -90,8 +90,8 @@ export default function AppLayout() {
           </div>
         </div>
       )}
-      <div className="md:pl-16 lg:pl-[248px]">
-        <header className="sticky top-0 z-20 flex h-16 items-center justify-between border-b border-line bg-white px-4 md:px-5 lg:px-8">
+      <div className="print-main md:pl-16 lg:pl-[248px]">
+        <header className="no-print sticky top-0 z-20 flex h-16 items-center justify-between border-b border-line bg-white px-4 md:px-5 lg:px-8">
           <div className="flex min-w-0 items-center gap-2">
             <button className="icon-btn md:hidden" onClick={() => setDrawer(true)} aria-label="Open menu"><MenuIcon className="h-5 w-5" /></button>
             <nav aria-label="Breadcrumb" className="flex min-w-0 items-center gap-1.5 text-[13px]">

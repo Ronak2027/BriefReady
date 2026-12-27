@@ -547,3 +547,75 @@ test('Phase 4 final findings 1-7: buildWorkspaceData keeps conflicts, no false e
     await mem.stop();
   }
 });
+
+test('Real-case findings 1 & 2: rejected text removed from value, First sets Pages=One-page site Confirmed, Second strips one-page, decided contradiction question removed across replies, and Undo restores exact state', () => {
+  const text = 'I want a simple one-page site for my bakery. It should have a shop, a blog, customer login, table booking and a separate gallery page.';
+  const msgs = [{ id: 'm1', order: 0, sender: 'Client', role: 'client', text }];
+  const evOnePage = { messageId: 'm1', quote: 'simple one-page site for my bakery', start: 9, end: 42 };
+  const evGallery = { messageId: 'm1', quote: 'a separate gallery page', start: 112, end: 135 };
+
+  const fields = makeFields({
+    deliverable: { status: 'unclear', value: 'One-page bakery site', evidence: [evOnePage], aiStatus: 'unclear', aiValue: 'One-page bakery site' },
+    pages: { status: 'unclear', value: 'simple one-page site with a separate gallery page', evidence: [evOnePage, evGallery], aiStatus: 'unclear', aiValue: 'simple one-page site with a separate gallery page' },
+  });
+  const conflicts = [
+    {
+      id: 'c1',
+      fieldKeys: ['deliverable', 'pages'],
+      explanation: 'One-page site disagrees with separate gallery page.',
+      a: evOnePage,
+      b: evGallery,
+      question: 'Should this be a single one-page site or have separate pages?',
+      status: 'open',
+      previousFieldStates: {
+        deliverable: { status: 'confirmed', value: 'One-page bakery site', evidence: [evOnePage], history: [] },
+        pages: { status: 'unclear', value: 'simple one-page site with a separate gallery page', evidence: [evOnePage, evGallery], history: [] },
+      },
+    },
+  ];
+  const aiPagesQuestion = {
+    key: 'pages',
+    text: 'Could you clarify the exact page structure, as the request mentions both a one-page site and a separate gallery page?',
+    reason: 'Contradictory page requirements.',
+    score: 0.48,
+    risk: 'low',
+    resolved: false,
+  };
+  const brief = { messages: msgs, fields, conflicts, questions: [aiPagesQuestion] };
+
+  // 1) First (one-page) chosen -> Pages becomes "One-page site" & Confirmed, old value in history with rejectedByUser, contradiction question removed
+  const firstRes = resolveConflict(brief, 'c1', 'first', DEFAULT_SETTINGS);
+  const pFirst = firstRes.fields.find((f) => f.key === 'pages');
+  assert.equal(pFirst.value, 'One-page site');
+  assert.equal(pFirst.status, 'confirmed');
+  assert.equal(pFirst.history[0].value, 'simple one-page site with a separate gallery page');
+  assert.equal(pFirst.history[0].rejectedByUser, true);
+  assert.equal(firstRes.questions.some((q) => q.key === 'pages'), false);
+
+  // Unrelated reply does NOT bring back the decided contradiction question
+  const afterUnrelated = mergeReply(
+    firstRes,
+    {
+      messages: [...msgs, { id: 'm2', order: 1, sender: 'Client', role: 'client', text: 'My phone is 98765.' }],
+      fields: firstRes.fields,
+      questions: [aiPagesQuestion],
+      conflicts: [],
+    },
+    ['m2'],
+    DEFAULT_SETTINGS,
+  );
+  assert.equal(afterUnrelated.questions.some((q) => /page structure|one-page site and a separate gallery/i.test(q.text)), false);
+
+  // Undo restores exact old value, status, evidence, and questions
+  const undone = resolveConflict(firstRes, 'c1', 'open', DEFAULT_SETTINGS);
+  const pUndone = undone.fields.find((f) => f.key === 'pages');
+  assert.equal(pUndone.value, 'simple one-page site with a separate gallery page');
+  assert.equal(pUndone.evidence.length, 2);
+  assert.ok(undone.questions.length >= 1);
+
+  // 2) Second (separate pages) chosen -> Pages keeps only separate gallery page, and Deliverable no longer says "one-page"
+  const secondRes = resolveConflict(brief, 'c1', 'second', DEFAULT_SETTINGS);
+  assert.equal(secondRes.fields.find((f) => f.key === 'pages').value.includes('one-page'), false);
+  assert.equal(secondRes.fields.find((f) => f.key === 'pages').value.includes('separate gallery page'), true);
+  assert.equal(/one-page/i.test(secondRes.fields.find((f) => f.key === 'deliverable').value), false);
+});

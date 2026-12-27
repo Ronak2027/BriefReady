@@ -193,10 +193,37 @@ export function spansOverlap(a, b) {
   return Boolean(qa && qb && (qa.includes(qb) || qb.includes(qa)));
 }
 
+const ONE_PAGE_CONF_RE = /\b(?:one|single|1)[\s-]?page\b/i;
+const isOnePageConflict = (c) => Boolean(c && (ONE_PAGE_CONF_RE.test(c.a?.quote || '') || ONE_PAGE_CONF_RE.test(c.b?.quote || '')));
+
+export function isContradictionQuestion(q, conflict) {
+  if (!q || !conflict) return false;
+  if (q.text && conflict.question && q.text.trim() === conflict.question.trim()) return true;
+  if (!(conflict.fieldKeys || []).includes(q.key)) return false;
+  if (isOnePageConflict(conflict) && /\b(?:one[\s-]?page|single[\s-]?page|separate\s+.*page|page\s+structure|multi[\s-]?page)\b/i.test(q.text || '')) {
+    return true;
+  }
+  if (q.reason && /\b(?:conflict|contradict|disagree|both)\b/i.test(q.reason)) return true;
+  return false;
+}
+
+function stripOnePagePhrase(text = '') {
+  const cleaned = text
+    .replace(/\b(?:a\s+)?(?:simple\s+)?(?:one|single|1)[\s-]?page\s+(?:site|website|app|layout)\b/gi, 'website')
+    .replace(/\b(?:one|single|1)[\s-]?page\s*/gi, '')
+    .replace(/\s{2,}/g, ' ')
+    .replace(/^[\s,;:-]+|[\s,;:-]+$/g, '')
+    .trim();
+  return cleaned ? cleaned.charAt(0).toUpperCase() + cleaned.slice(1) : text;
+}
+
 export function applyConflictEffects(fields, conflicts, modelQuestions = [], settings = DEFAULT_SETTINGS) {
   const openConflicts = (conflicts || []).filter((c) => c.status === 'open');
+  const decidedConflicts = (conflicts || []).filter((c) => c.status !== 'open');
   const nextFields = (fields || []).map((f) => ({ ...f }));
-  const extraQuestions = [...(modelQuestions || [])];
+  const extraQuestions = (modelQuestions || []).filter(
+    (q) => !decidedConflicts.some((dc) => isContradictionQuestion(q, dc)),
+  );
 
   // Collect true pre-conflict state across any existing open conflicts first (Finding 7)
   const truePreConflict = {};
@@ -274,8 +301,13 @@ export function resolveConflict(brief, conflictId, choice, settings = DEFAULT_SE
     }
     c.status = 'open';
     c.decidedByUser = false;
-    const applied = applyConflictEffects(fields, conflicts, brief.questions || [], settings);
+    const baseQs = Array.isArray(c.previousQuestions) ? c.previousQuestions : brief.questions || [];
+    const applied = applyConflictEffects(fields, conflicts, baseQs, settings);
     return { ...brief, ...applied };
+  }
+
+  if (!Array.isArray(c.previousQuestions)) {
+    c.previousQuestions = (brief.questions || []).map((q) => ({ ...q }));
   }
 
   if (choice === 'dismissed') {
@@ -295,6 +327,8 @@ export function resolveConflict(brief, conflictId, choice, settings = DEFAULT_SE
     c.decidedByUser = true;
     const chosen = choice === 'first' ? c.a : c.b;
     const rejected = choice === 'first' ? c.b : c.a;
+    const isOnePage = isOnePageConflict(c);
+    const chosenIsOnePage = isOnePage && ONE_PAGE_CONF_RE.test(chosen.quote || '');
 
     for (const k of new Set((c.fieldKeys || []).filter((fk) => FIELD_KEYS.includes(fk)))) {
       const f = fields.find((x) => x.key === k);
@@ -306,7 +340,7 @@ export function resolveConflict(brief, conflictId, choice, settings = DEFAULT_SE
       if (hadRejected) {
         f.evidence = f.evidence.filter((e) => !spansOverlap(e, rejected));
         if (!f.history.some((h) => h.evidence?.some((e) => spansOverlap(e, rejected)))) {
-          f.history.push({ value: f.evidence.length === 0 && f.value ? f.value : rejected.quote, status: 'unclear', evidence: [rejected], rejectedByUser: true });
+          f.history.push({ value: f.value || rejected.quote, status: 'unclear', evidence: [rejected], rejectedByUser: true });
         }
       }
       f.quote = f.evidence[0]?.quote || null;
@@ -315,11 +349,29 @@ export function resolveConflict(brief, conflictId, choice, settings = DEFAULT_SE
       if (f.evidence.length === 0) {
         f.value = '';
         f.status = 'missing';
-      } else if (f.evidence.some((e) => spansOverlap(e, chosen)) || !hadRejected) {
+      } else {
+        if (hadRejected) {
+          if (isOnePage && chosenIsOnePage && k === 'pages') {
+            f.value = 'One-page site';
+          } else {
+            const joined = f.evidence.map((e) => e.quote).join('; ');
+            f.value = isOnePage && !chosenIsOnePage ? stripOnePagePhrase(joined) : joined;
+          }
+        } else if (isOnePage && !chosenIsOnePage && ONE_PAGE_CONF_RE.test(f.value || '')) {
+          if (!f.history.some((h) => h.value === f.value)) {
+            f.history.push({ value: f.value, status: f.status, evidence: [rejected], rejectedByUser: true });
+          }
+          f.value = stripOnePagePhrase(f.value);
+        }
+
         const stillInOtherOpen = conflicts.some((oc) => oc.id !== c.id && oc.status === 'open' && (oc.fieldKeys || []).includes(k));
         if (!stillInOtherOpen) {
-          const prevStatus = c.previousFieldStates[k]?.status || 'confirmed';
-          f.status = applyStatusRules({ ...f, status: prevStatus === 'missing' ? 'unclear' : prevStatus }).status;
+          if (isOnePage && chosenIsOnePage && k === 'pages') {
+            f.status = 'confirmed';
+          } else {
+            const prevStatus = c.previousFieldStates[k]?.status || 'confirmed';
+            f.status = applyStatusRules({ ...f, status: prevStatus === 'missing' ? 'unclear' : prevStatus }).status;
+          }
         }
       }
       f.aiStatus = f.status;
