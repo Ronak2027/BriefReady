@@ -196,7 +196,7 @@ export function Pagination({ page, limit, total, onPage }) {
 }
 
 /* ---------- dropdown menu ---------- */
-export function Menu({ trigger, triggerClassName = '', items, align = 'right', label = 'More options' }) {
+export function Menu({ trigger, triggerClassName = '', items, align = 'right', direction = 'down', label = 'More options' }) {
   const [open, setOpen] = useState(false);
   const ref = useRef(null);
   const triggerRef = useRef(null);
@@ -272,7 +272,7 @@ export function Menu({ trigger, triggerClassName = '', items, align = 'right', l
         {trigger}
       </button>
       {open && (
-        <div role="menu" onKeyDown={onMenuKeyDown} className={cx('absolute z-40 mt-1 min-w-[180px] animate-fadeUp rounded-lg border border-line bg-white p-1 shadow-pop', align === 'right' ? 'right-0' : 'left-0')}>
+        <div role="menu" onKeyDown={onMenuKeyDown} className={cx('absolute z-40 min-w-[180px] animate-fadeUp rounded-lg border border-line bg-white p-1 shadow-pop', direction === 'up' ? 'bottom-full mb-1' : 'mt-1', align === 'right' ? 'right-0' : 'left-0')}>
           {validItems.map((it, idx) => (
             <button
               key={it.label}

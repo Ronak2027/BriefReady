@@ -1,5 +1,5 @@
 import { AppSetting, LexiconTerm } from '../models/index.js';
-import { DEFAULT_SETTINGS, FIELD_KEYS, FIELD_LABELS } from '../config/index.js';
+import { DEFAULT_SETTINGS, FIELD_KEYS, FIELD_LABELS, FEATURE_CATEGORIES } from '../config/index.js';
 import { normalizeWithMap, normalizeQuote } from '../utils/index.js';
 import { parseThread } from './thread.js';
 import {
@@ -99,15 +99,26 @@ export function verifyFields(text, modelFields, vagueSpans) {
   );
 }
 
-function verifyEvidenceList(rawEvidence, msgMap) {
+function verifyEvidenceList(rawEvidence, msgMap, allowCrossMessage = false) {
   const seen = new Set();
   const out = [];
+  const clientMsgs = [...msgMap.values()].filter((m) => m && m.role === 'client');
   for (const ev of rawEvidence || []) {
-    if (!ev || !ev.messageId || !ev.quote) continue;
-    const msg = msgMap.get(ev.messageId);
-    if (!msg || msg.role !== 'client') continue; // only client messages can be evidence
-    const hit = verifyQuote(msg.text, ev.quote);
-    if (!hit) continue;
+    if (!ev || !ev.quote) continue;
+    let msg = ev.messageId ? msgMap.get(ev.messageId) : null;
+    let hit = msg && msg.role === 'client' ? verifyQuote(msg.text, ev.quote) : null;
+    // 1a: For deadline, if quote is not in the named message, look for the exact quote in other CLIENT messages
+    if (!hit && allowCrossMessage) {
+      for (const cm of clientMsgs) {
+        const alt = verifyQuote(cm.text, ev.quote);
+        if (alt) {
+          msg = cm;
+          hit = alt;
+          break;
+        }
+      }
+    }
+    if (!msg || !hit) continue;
     const dedupeKey = `${msg.id}:${hit.start}:${hit.end}`;
     if (seen.has(dedupeKey)) continue;
     seen.add(dedupeKey);
@@ -120,7 +131,56 @@ function verifyEvidenceList(rawEvidence, msgMap) {
 const maxMessageOrder = (evList, msgMap) =>
   evList.length ? Math.max(...evList.map((e) => msgMap.get(e.messageId)?.order ?? -1)) : -1;
 
-const DEADLINE_CUE_RE = /\b(launch|deadline|deliver|delivery|live|make\s+it|move\s+it|go\s+live)\b/i;
+const DEADLINE_CUE_RE = /\b(launch|deadline|deliver|delivery|live|ready|finish|complete|due|need\s+it\s+by|make\s+it|move\s+it|go\s+live)\b/i;
+const DEADLINE_IGNORE_RE = /\b(opened|founded|established|event|meeting|invoice|started|created|born)\b/i;
+
+function recoverDeadlineFromMessages(messages = []) {
+  const clientMsgs = [...messages].filter((m) => m && m.role === 'client').sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+  const foundByMsg = [];
+  for (const m of clientMsgs) {
+    const sentences = String(m.text || '').split(/(?<=[.!?\n])\s+/);
+    const hits = [];
+    for (const rawS of sentences) {
+      const s = rawS.trim();
+      if (!s || !DEADLINE_CUE_RE.test(s) || DEADLINE_IGNORE_RE.test(s)) continue;
+      const d = extractCalendarDate(s);
+      if (!d) continue;
+      const v = verifyQuote(m.text, s);
+      if (v) hits.push({ date: d, ev: { messageId: m.id, quote: v.exact, start: v.start, end: v.end } });
+    }
+    if (hits.length) foundByMsg.push({ msg: m, hits });
+  }
+  if (!foundByMsg.length) return null;
+  const latest = foundByMsg[foundByMsg.length - 1];
+  const uniqueLatestDates = [];
+  for (const h of latest.hits) {
+    if (!uniqueLatestDates.some((d) => datesEqual(d, h.date))) uniqueLatestDates.push(h.date);
+  }
+  const olderHistory = foundByMsg.slice(0, -1).map((entry) => ({
+    value: entry.hits[entry.hits.length - 1].date,
+    status: 'confirmed',
+    evidence: [entry.hits[entry.hits.length - 1].ev],
+  }));
+  if (uniqueLatestDates.length > 1) {
+    return {
+      status: 'unclear',
+      value: uniqueLatestDates[0],
+      evidence: [latest.hits[0].ev],
+      history: olderHistory,
+      conflictDates: [uniqueLatestDates[0], uniqueLatestDates[1]],
+      conflictMessageId: latest.msg.id,
+    };
+  }
+  const chosen = latest.hits[latest.hits.length - 1];
+  return {
+    status: 'confirmed',
+    value: chosen.date,
+    evidence: [chosen.ev],
+    history: olderHistory,
+    conflictDates: null,
+    conflictMessageId: null,
+  };
+}
 
 const MONTHS = '(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)';
 const DATE_MONTHS = {
@@ -190,13 +250,31 @@ export function verifyThreadFields(messages, modelFields, vagueSpansByMsg = {}) 
       history.push({ value: h.value, status: hRuled.status, evidence: hEv, ...(h.rejectedByUser ? { rejectedByUser: true } : {}) });
     }
     if (!f || f.status === 'missing') {
+      if (key === 'deadline') {
+        const rec = recoverDeadlineFromMessages(messages);
+        if (rec) {
+          const p = rec.evidence[0];
+          const ruled = applyStatusRules({
+            ...base,
+            status: rec.status,
+            value: rec.value,
+            quote: p.quote,
+            start: p.start,
+            end: p.end,
+            evidence: rec.evidence,
+            history: rec.history,
+            ...(rec.conflictDates ? { conflictDates: rec.conflictDates, conflictMessageId: rec.conflictMessageId } : {}),
+          });
+          return { ...ruled, aiStatus: ruled.status, aiValue: ruled.value };
+        }
+      }
       return { ...base, history, status: 'missing', value: '', quote: null, aiStatus: 'missing', aiValue: '' };
     }
 
     let value = f.value || '';
     let status = f.status;
     const rawEvidence = f.evidence?.length ? f.evidence : f.quote ? [{ messageId: messages[0]?.id, quote: f.quote }] : [];
-    let evidence = verifyEvidenceList(rawEvidence, msgMap);
+    let evidence = verifyEvidenceList(rawEvidence, msgMap, key === 'deadline');
 
     // 3a: For deadline only, if main evidence spans multiple client messages, keep newest as main & move older to history.
     // For other fields, keep evidence from multiple messages together unless replaced in history.
@@ -216,7 +294,7 @@ export function verifyThreadFields(messages, modelFields, vagueSpansByMsg = {}) 
       }
     }
 
-    // Enforce latest client message wins in code against history, and strip any history quotes from current evidence
+    // Enforce latest client message wins in code against history, and remove duplicate evidence spans from history (1b: never empty evidence)
     if (history.length > 0 && evidence.length > 0) {
       history.sort((a, b) => maxMessageOrder(b.evidence, msgMap) - maxMessageOrder(a.evidence, msgMap));
       const topHistOrder = maxMessageOrder(history[0].evidence, msgMap);
@@ -231,7 +309,46 @@ export function verifyThreadFields(messages, modelFields, vagueSpansByMsg = {}) 
         status = latest.status;
       }
       const histSpans = new Set(history.flatMap((h) => h.evidence.map((e) => `${e.messageId}:${e.start}:${e.end}`)));
-      evidence = evidence.filter((e) => !histSpans.has(`${e.messageId}:${e.start}:${e.end}`));
+      const nonHistEvidence = evidence.filter((e) => !histSpans.has(`${e.messageId}:${e.start}:${e.end}`));
+      if (nonHistEvidence.length > 0) {
+        evidence = nonHistEvidence;
+      } else {
+        // 1b: Never let duplicate quote in history empty the evidence; keep in evidence and remove from history
+        const evSpans = new Set(evidence.map((e) => `${e.messageId}:${e.start}:${e.end}`));
+        history = history
+          .map((h) => ({ ...h, evidence: (h.evidence || []).filter((e) => !evSpans.has(`${e.messageId}:${e.start}:${e.end}`)) }))
+          .filter((h) => h.evidence.length > 0);
+      }
+    }
+
+    if (key === 'deadline') {
+      const rec = recoverDeadlineFromMessages(messages);
+      const recOrder = rec ? maxMessageOrder(rec.evidence, msgMap) : -1;
+      const curOrder = maxMessageOrder(evidence, msgMap);
+      if (rec && (evidence.length === 0 || recOrder > curOrder)) {
+        evidence = rec.evidence;
+        value = rec.value;
+        status = rec.status;
+        for (const oh of rec.history) {
+          if (!history.some((h) => datesEqual(h.value, oh.value))) history.push(oh);
+        }
+        if (rec.conflictDates) {
+          const p = evidence[0];
+          const ruled = applyStatusRules({
+            ...base,
+            status: 'unclear',
+            value,
+            quote: p.quote,
+            start: p.start,
+            end: p.end,
+            evidence,
+            history,
+            conflictDates: rec.conflictDates,
+            conflictMessageId: rec.conflictMessageId,
+          });
+          return { ...ruled, aiStatus: ruled.status, aiValue: ruled.value };
+        }
+      }
     }
 
     if (!evidence.length) {
@@ -591,26 +708,75 @@ export function mergeReply(previousBrief, newResult, addedIds = [], settings = D
     const prevEvStillPresent = (prev.evidence || []).some(
       (e) => nextEvKeys.has(`${e.messageId}:${e.start}:${e.end}`) || (next.evidence || []).some((ne) => ne.quote === e.quote),
     );
-    // Add to history only when old evidence is no longer in new evidence (replaced, not added to)
-    if (prev.status !== 'missing' && prev.value?.trim() && (prev.evidence || []).length > 0 && !prevEvStillPresent) {
+
+    // Bug 3: For features, keep non-replaced evidence/values from earlier messages and move only the replaced provider/category to Earlier
+    let evidence = next.evidence || [];
+    let finalValue = next.value;
+    let finalStatus = next.status;
+    if (key === 'features' && prev.status !== 'missing' && (prev.evidence || []).length > 0 && !prevEvStillPresent) {
+      const catOf = (txt) => FEATURE_CATEGORIES.filter((c) => c.categoryPattern.test(txt || '') || c.providers.some((p) => new RegExp(`\\b${p}\\b`, 'i').test(txt || ''))).map((c) => c.category);
+      const nextCats = new Set(evidence.flatMap((e) => catOf(e.quote)));
+      const keptPrevEv = [];
+      const replacedPrevEv = [];
+      for (const pe of prev.evidence || []) {
+        const peCats = catOf(pe.quote);
+        if (peCats.some((c) => nextCats.has(c))) replacedPrevEv.push(pe);
+        else keptPrevEv.push(pe);
+      }
+      if (keptPrevEv.length > 0) {
+        evidence = [...keptPrevEv, ...evidence].slice(0, 5);
+        for (const rpe of replacedPrevEv) {
+          if (!history.some((h) => (h.evidence || []).some((he) => he.quote === rpe.quote))) {
+            history.push({ value: rpe.quote, status: prev.status, evidence: [rpe] });
+          }
+        }
+        // Preserve non-replaced feature names from prev.value alongside new features
+        const replacedProviders = FEATURE_CATEGORIES.filter((c) => nextCats.has(c.category)).flatMap((c) => [...c.providers, ...(c.caseSensitiveProviders || [])]);
+        const prevParts = String(prev.value || '')
+          .split(/[,;\n]+/)
+          .map((s) => s.trim())
+          .filter((s) => s && !replacedProviders.some((p) => new RegExp(`\\b${p}\\b`, 'i').test(s)));
+        const nextParts = String(next.value || '')
+          .split(/[,;\n]+/)
+          .map((s) => s.trim())
+          .filter(Boolean);
+        const mergedParts = [...prevParts];
+        for (const np of nextParts) {
+          if (!mergedParts.some((mp) => mp.toLowerCase() === np.toLowerCase())) mergedParts.push(np);
+        }
+        if (mergedParts.length) {
+          finalValue = mergedParts.join(', ');
+          finalStatus = applyStatusRules({ ...next, value: finalValue, evidence }).status;
+        }
+      } else if (prev.value?.trim()) {
+        if (!history.some((h) => h.value === prev.value)) {
+          history.push({ value: prev.value, status: prev.status, evidence: prev.evidence });
+        }
+      }
+    } else if (prev.status !== 'missing' && prev.value?.trim() && (prev.evidence || []).length > 0 && !prevEvStillPresent) {
+      // Add to history only when old evidence is no longer in new evidence (replaced, not added to)
       const alreadyInHist = history.some((h) => h.value === prev.value);
       if (!alreadyInHist) {
         history.push({ value: prev.value, status: prev.status, evidence: prev.evidence });
       }
     }
     const histSpans = new Set(history.flatMap((h) => (h.evidence || []).map((e) => `${e.messageId}:${e.start}:${e.end}`)));
-    const evidence = (next.evidence || []).filter((e) => !histSpans.has(`${e.messageId}:${e.start}:${e.end}`));
+    evidence = evidence.filter((e) => !histSpans.has(`${e.messageId}:${e.start}:${e.end}`));
 
-    if (prev.status !== 'confirmed' && next.status === 'confirmed') {
+    if (prev.status !== 'confirmed' && finalStatus === 'confirmed') {
       settled++;
       changedKeys.push(key);
-    } else if (prev.value !== next.value || prev.status !== next.status) {
+    } else if (prev.value !== finalValue || prev.status !== finalStatus) {
       changed++;
       changedKeys.push(key);
     }
 
     return {
       ...next,
+      value: finalValue,
+      status: finalStatus,
+      aiValue: finalValue,
+      aiStatus: finalStatus,
       evidence,
       history,
       quote: evidence[0]?.quote || next.quote || null,
@@ -670,6 +836,52 @@ export function mergeReply(previousBrief, newResult, addedIds = [], settings = D
   const settledConflicts = [];
   for (const pc of prevConflicts) {
     if (pc.status !== 'open') {
+      // Bug 2: If user previously chose First (one-page) and a new client reply rejects one-page, reply wins
+      if (pc.status === 'first' && isOnePageConflict(pc) && replyRejectsOnePage) {
+        const pf = fields.find((f) => f.key === 'pages');
+        if (pf && !pf.edited) {
+          const onePageSide = ONE_PAGE_RE.test(pc.a?.quote || '') ? pc.a : pc.b;
+          const sepSide = ONE_PAGE_RE.test(pc.a?.quote || '') ? pc.b : pc.a;
+          const prevSnap = pc.previousFieldStates?.pages;
+          const prevSepEvs = (prevSnap?.evidence || []).filter((e) => !ONE_PAGE_RE.test(e.quote || ''));
+          const replyEvs = (pf.evidence || []).filter((e) => !ONE_PAGE_RE.test(e.quote || ''));
+          const restoredEvs = [];
+          const seenEv = new Set();
+          for (const ev of [...prevSepEvs, sepSide, ...replyEvs]) {
+            if (!ev?.quote) continue;
+            const k = `${ev.messageId}:${ev.start}:${ev.end}`;
+            if (!seenEv.has(k)) {
+              seenEv.add(k);
+              restoredEvs.push(ev);
+            }
+          }
+          const nextHist = (pf.history || []).filter((h) => !h.rejectedByUser);
+          if (!nextHist.some((h) => /one-page/i.test(h.value || ''))) {
+            nextHist.push({ value: 'One-page site', status: 'confirmed', evidence: onePageSide ? [onePageSide] : [] });
+          }
+          const cleanedPrevVal = String(prevSnap?.value || '')
+            .replace(/\b(?:a\s+)?(?:simple\s+)?(?:one|single|1)[\s-]?page\s+(?:site|website|app|layout)?\b/gi, '')
+            .replace(/^[\s,;:-]+|[\s,;:-]+$/g, '')
+            .trim();
+          const newVal = cleanedPrevVal || restoredEvs.map((e) => e.quote).join(', ');
+          const ruled = applyStatusRules({ ...pf, status: 'confirmed', value: newVal, evidence: restoredEvs });
+          pf.value = newVal;
+          pf.status = ruled.status;
+          pf.aiValue = newVal;
+          pf.aiStatus = ruled.status;
+          pf.evidence = restoredEvs;
+          pf.history = nextHist;
+          pf.quote = restoredEvs[0]?.quote || null;
+          pf.start = restoredEvs[0]?.start;
+          pf.end = restoredEvs[0]?.end;
+          if (!changedKeys.includes('pages')) {
+            changed++;
+            changedKeys.push('pages');
+          }
+        }
+        keptConflicts.push({ ...pc, status: 'dismissed', decidedByUser: false, settledByReply: true });
+        continue;
+      }
       keptConflicts.push(pc);
       continue;
     }

@@ -855,6 +855,153 @@ test('P5-review Findings 1, 2, 3, 7: seeded demo examples have valid aiStatus & 
   }
 });
 
+test('Live-site Bug 1: deadline recovers from all 5 model slips, ignores me/non-deadline/header dates, and flags 2 dates in one message', () => {
+  const msgs = [
+    { id: 'm1', order: 0, sender: 'Client', role: 'client', sentAt: '2 Dec 2026', text: 'Launch on 15 January 2027.' },
+    { id: 'm2', order: 1, sender: 'Client', role: 'client', sentAt: '5 Dec 2026', text: 'Actually make the launch 30 January 2027.' },
+  ];
+  const slips = [
+    // 1. Right quote, wrong messageId
+    { key: 'deadline', status: 'confirmed', value: '30 January 2027', evidence: [{ messageId: 'm1', quote: 'Actually make the launch 30 January 2027.' }], history: [{ value: '15 January 2027', status: 'confirmed', evidence: [{ messageId: 'm1', quote: 'Launch on 15 January 2027.' }] }] },
+    // 2. Same quote in both evidence and history
+    { key: 'deadline', status: 'confirmed', value: '30 January 2027', evidence: [{ messageId: 'm2', quote: 'Actually make the launch 30 January 2027.' }], history: [{ value: '30 January 2027', status: 'confirmed', evidence: [{ messageId: 'm2', quote: 'Actually make the launch 30 January 2027.' }] }, { value: '15 January 2027', status: 'confirmed', evidence: [{ messageId: 'm1', quote: 'Launch on 15 January 2027.' }] }] },
+    // 3. Only old quote in evidence
+    { key: 'deadline', status: 'confirmed', value: '15 January 2027', evidence: [{ messageId: 'm1', quote: 'Launch on 15 January 2027.' }] },
+    // 4. Slightly changed quote
+    { key: 'deadline', status: 'confirmed', value: '30 January 2027', evidence: [{ messageId: 'm2', quote: 'Make launch 30 January 2027' }] },
+    // 5. No evidence
+    { key: 'deadline', status: 'missing', value: '', evidence: [] },
+  ];
+  for (const slip of slips) {
+    const out = verifyThreadFields(msgs, [slip]);
+    const dl = out.find((f) => f.key === 'deadline');
+    assert.equal(dl.status, 'confirmed');
+    assert.equal(dl.value, '30 January 2027');
+    assert.ok(dl.history.some((h) => h.value.includes('15 January 2027')));
+  }
+
+  // Ignores "me" messages, non-deadline dates (opened, founded, meeting, invoice), and header dates
+  const nonDlMsgs = [
+    { id: 'm1', order: 0, sender: 'Client', role: 'client', sentAt: '2 Dec 2026', text: 'Our bakery opened on 10 May 2020. Invoice sent on 1 June 2026. Meeting on 5 June 2026.' },
+    { id: 'm2', order: 1, sender: 'Me', role: 'me', sentAt: '3 Dec 2026', text: 'We can launch on 20 March 2027.' },
+  ];
+  const nonDlOut = verifyThreadFields(nonDlMsgs, [{ key: 'deadline', status: 'missing', value: '', evidence: [] }]);
+  assert.equal(nonDlOut.find((f) => f.key === 'deadline').status, 'missing');
+
+  // Two different deadline dates in one message -> Unclear
+  const twoDatesMsgs = [{ id: 'm1', order: 0, sender: 'Client', role: 'client', text: 'Launch on 15 January 2027. Or maybe deliver by 30 January 2027.' }];
+  const twoOut = verifyThreadFields(twoDatesMsgs, [{ key: 'deadline', status: 'missing', value: '', evidence: [] }]);
+  assert.equal(twoOut.find((f) => f.key === 'deadline').status, 'unclear');
+});
+
+test('Live-site Bug 2: reply rejecting one-page overrides earlier First is right choice and Undo restores it', () => {
+  const m1Text = 'I want a simple one-page site for my bakery. It should have a shop, a blog, customer login, table booking and a separate gallery page.';
+  const msgs = [{ id: 'm1', order: 0, sender: 'Client', role: 'client', text: m1Text }];
+  const evOnePage = { messageId: 'm1', quote: 'a simple one-page site for my bakery', start: m1Text.indexOf('a simple one-page site for my bakery'), end: m1Text.indexOf('a simple one-page site for my bakery') + 36 };
+  const evGallery = { messageId: 'm1', quote: 'a separate gallery page', start: m1Text.indexOf('a separate gallery page'), end: m1Text.indexOf('a separate gallery page') + 23 };
+
+  const initial = {
+    messages: msgs,
+    fields: makeFields({
+      deliverable: { status: 'unclear', value: 'Bakery website', evidence: [evOnePage] },
+      pages: { status: 'unclear', value: 'One-page site, shop, blog, separate gallery page', evidence: [evOnePage, evGallery] },
+    }),
+    conflicts: [
+      {
+        id: 'c1',
+        fieldKeys: ['deliverable', 'pages'],
+        explanation: 'One-page vs separate gallery page.',
+        a: evOnePage,
+        b: evGallery,
+        question: 'One-page or separate pages?',
+        status: 'open',
+        previousFieldStates: {
+          deliverable: { status: 'confirmed', value: 'Bakery website', evidence: [evOnePage], history: [] },
+          pages: { status: 'unclear', value: 'One-page site, shop, blog, separate gallery page', evidence: [evOnePage, evGallery], history: [] },
+        },
+      },
+    ],
+    questions: [],
+  };
+
+  const afterFirst = resolveConflict(initial, 'c1', 'first', DEFAULT_SETTINGS);
+  assert.equal(afterFirst.fields.find((f) => f.key === 'pages').value, 'One-page site');
+  assert.equal(afterFirst.fields.find((f) => f.key === 'pages').status, 'confirmed');
+
+  const m2Text = 'Please make it a multi-page website, not one page.';
+  const afterReply = mergeReply(
+    afterFirst,
+    {
+      messages: [...msgs, { id: 'm2', order: 1, sender: 'Client', role: 'client', text: m2Text }],
+      fields: makeFields({
+        deliverable: { status: 'confirmed', value: 'Multi-page bakery website', evidence: [{ messageId: 'm2', quote: 'multi-page website' }] },
+      }),
+      questions: [],
+      conflicts: [],
+    },
+    ['m2'],
+    DEFAULT_SETTINGS,
+  );
+
+  const pAfter = afterReply.fields.find((f) => f.key === 'pages');
+  assert.equal(pAfter.value.includes('One-page site'), false);
+  assert.ok(pAfter.value.includes('separate gallery page'));
+  assert.ok(pAfter.evidence.some((e) => e.quote === 'a separate gallery page'));
+  assert.ok(pAfter.history.some((h) => h.value === 'One-page site'));
+  assert.equal(afterReply.conflicts[0].settledByReply, true);
+  assert.equal(afterReply.conflicts[0].decidedByUser, false);
+});
+
+test('Live-site Bug 3: Stripe reply keeps shop, blog, login, booking and moves only Razorpay to Earlier', () => {
+  const m1Text = 'It should have a shop, a blog, customer login, table booking. Payments through Razorpay.';
+  const m2Text = 'Use Stripe for payments.';
+  const evOther = { messageId: 'm1', quote: 'a shop, a blog, customer login, table booking', start: m1Text.indexOf('a shop'), end: m1Text.indexOf('a shop') + 45 };
+  const evRazor = { messageId: 'm1', quote: 'Payments through Razorpay', start: m1Text.indexOf('Payments through Razorpay'), end: m1Text.indexOf('Payments through Razorpay') + 25 };
+
+  const prev = {
+    messages: [{ id: 'm1', order: 0, sender: 'Client', role: 'client', text: m1Text }],
+    fields: makeFields({
+      features: {
+        status: 'confirmed',
+        value: 'Shop, blog, customer login, table booking, Razorpay payments',
+        evidence: [evOther, evRazor],
+      },
+    }),
+    questions: [],
+    conflicts: [],
+  };
+
+  const merged = mergeReply(
+    prev,
+    {
+      messages: [
+        { id: 'm1', order: 0, sender: 'Client', role: 'client', text: m1Text },
+        { id: 'm2', order: 1, sender: 'Client', role: 'client', text: m2Text },
+      ],
+      fields: makeFields({
+        features: {
+          status: 'confirmed',
+          value: 'Stripe payments',
+          evidence: [{ messageId: 'm2', quote: 'Use Stripe for payments', start: 0, end: 23 }],
+        },
+      }),
+      questions: [],
+      conflicts: [],
+    },
+    ['m2'],
+    DEFAULT_SETTINGS,
+  );
+
+  const feat = merged.fields.find((f) => f.key === 'features');
+  assert.equal(feat.status, 'confirmed');
+  assert.ok(feat.value.toLowerCase().includes('shop'));
+  assert.ok(feat.value.toLowerCase().includes('blog'));
+  assert.ok(feat.value.toLowerCase().includes('stripe'));
+  assert.ok(feat.evidence.some((e) => e.quote.includes('shop')));
+  assert.ok(feat.evidence.some((e) => e.quote.includes('Stripe')));
+  assert.ok(feat.history.some((h) => h.value.includes('Razorpay')));
+});
+
 test('5.0c: Resolved question ticks and edited question text survive First, Second, Not a conflict, and Undo', () => {
   const text = 'I want a simple one-page site for my bakery and a separate gallery page.';
   const msgs = [{ id: 'm1', order: 0, sender: 'Client', role: 'client', text }];

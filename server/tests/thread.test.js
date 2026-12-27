@@ -236,7 +236,7 @@ test('P2-3 verifyThreadFields handles multi-message deadline history, conflictin
   assert.equal(dl3a.evidence[0].messageId, 'm2');
   assert.equal(dl3a.history[0].value, '15 January 2027');
 
-  // 3b: deadline uses older m1 while later m2 has conflicting date with deadline cue -> Unclear + question naming both
+  // 3b -> superseded by Live-site Bug 1c: when deadline uses older m1 while later m2 has a deadline cue + calendar date, recover latest m2 date as Confirmed with m1 in history
   const f3b = verifyThreadFields(
     msgs,
     FIELD_KEYS.map((key) =>
@@ -253,11 +253,9 @@ test('P2-3 verifyThreadFields handles multi-message deadline history, conflictin
     ),
   );
   const dl3b = f3b.find((f) => f.key === 'deadline');
-  assert.equal(dl3b.status, 'unclear');
-  const qs3b = rankQuestions(f3b, [], DEFAULT_SETTINGS, FIELD_LABELS);
-  const qDl = qs3b.find((q) => q.key === 'deadline');
-  assert.ok(qDl);
-  assert.ok(qDl.text.includes('15 January 2027') && qDl.text.includes('30 January 2027'));
+  assert.equal(dl3b.status, 'confirmed');
+  assert.equal(dl3b.value, '30 January 2027');
+  assert.ok(dl3b.history.some((h) => h.value.includes('15 January 2027')));
 
   // 3c: applyStatusRules checks ALL evidence quotes, not just the first
   const ruled = applyStatusRules({

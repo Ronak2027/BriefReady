@@ -102,6 +102,7 @@ const conflictSchema = new Schema(
     question: { type: String, default: '' },
     status: { type: String, enum: ['open', 'first', 'second', 'dismissed'], default: 'open' },
     decidedByUser: { type: Boolean, default: false },
+    settledByReply: { type: Boolean, default: false },
     previousFieldStates: { type: Schema.Types.Mixed, default: {} },
     previousQuestions: { type: [questionSchema], default: undefined },
   },

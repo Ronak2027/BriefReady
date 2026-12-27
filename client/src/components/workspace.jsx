@@ -491,9 +491,9 @@ export function ConflictsPanel({ conflicts = [], messages = [], onSelectQuote, o
                 {!isOpen && (
                   <div className="flex items-center gap-2">
                     <span className="rounded-full border border-indigo-100 bg-brand-tint px-2 py-0.5 text-[11px] font-medium text-brand">
-                      Decided by you ({c.status === 'first' ? 'First is right' : c.status === 'second' ? 'Second is right' : 'Not a conflict'})
+                      {c.settledByReply ? "Settled by the client's reply" : `Decided by you (${c.status === 'first' ? 'First is right' : c.status === 'second' ? 'Second is right' : 'Not a conflict'})`}
                     </span>
-                    <Button className="no-print" size="sm" variant="ghost" icon={Undo2} loading={busy} onClick={() => onResolve(c.id, 'open')}>Undo</Button>
+                    {!c.settledByReply && <Button className="no-print" size="sm" variant="ghost" icon={Undo2} loading={busy} onClick={() => onResolve(c.id, 'open')}>Undo</Button>}
                   </div>
                 )}
               </div>

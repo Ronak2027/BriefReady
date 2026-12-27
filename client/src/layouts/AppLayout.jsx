@@ -51,7 +51,7 @@ function Sidebar({ onNavigate, compactOnTablet = true }) {
         ))}
       </nav>
       <div className={cx('border-t border-line p-3', compactOnTablet && 'p-2 lg:p-3')}>
-        <Menu align="left" label="Account menu"
+        <Menu align="left" direction="up" label="Account menu"
           triggerClassName={cx('flex w-full items-center gap-3 rounded-lg p-2 text-left hover:bg-page', compactOnTablet && 'justify-center lg:justify-start')}
           trigger={
             <>
