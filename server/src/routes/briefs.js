@@ -8,6 +8,7 @@ import { FIELD_KEYS, STATUSES } from '../config/index.js';
 import { appendReplyMessages, countStatuses, getActiveQuestions, getLexicon, getSettings, mergeReply, normaliseBrief, resolveConflict } from '../services/core.js';
 import { analyzeText } from '../services/analysis.js';
 import { MODEL } from '../services/gemini.js';
+import { buildRateLimitError } from './analyze.js';
 
 const r = Router();
 r.use(requireAuth);
@@ -228,14 +229,14 @@ r.post(
     const used = await AnalysisLog.countDocuments(
       useIpHourly ? { ipHash, result: 'ok', createdAt: { $gte: since } } : { userId: user._id, result: 'ok', createdAt: { $gte: since } },
     );
+    const replyLen = d.replyText ? d.replyText.length : d.replyMessages.reduce((n, m) => n + m.text.length, 0);
     if (used >= limit) {
-      await AnalysisLog.create({ userId: user._id, ipHash, result: 'blocked', errorCode: 'RATE_LIMITED', inputLength: d.replyText.length, model: MODEL });
-      throw new AppError(429, 'RATE_LIMITED', useIpHourly ? `You can analyze up to ${limit} requests per hour from this network.` : "You have used today's analyses.");
+      await AnalysisLog.create({ userId: user._id, ipHash, result: 'blocked', errorCode: 'RATE_LIMITED', inputLength: replyLen, model: MODEL });
+      throw await buildRateLimitError({ useIpHourly, limit, ipHash, since });
     }
 
     const started = Date.now();
     const requestText = appended.messages.map((m) => m.text).join('\n\n');
-    const replyLen = d.replyText ? d.replyText.length : d.replyMessages.reduce((n, m) => n + m.text.length, 0);
     let result;
     try {
       result = await analyzeText({ text: requestText, messages: appended.messages, openQuestions: getActiveQuestions(prev.questions, prev.fields), existingConflicts: prev.conflicts });

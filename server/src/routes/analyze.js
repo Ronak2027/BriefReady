@@ -10,6 +10,15 @@ import { MODEL } from '../services/gemini.js';
 
 const r = Router();
 
+export async function buildRateLimitError({ useIpHourly, limit, ipHash, since }) {
+  if (!useIpHourly) {
+    return new AppError(429, 'RATE_LIMITED', `You have used today's ${limit} analyses. Try again tomorrow.`);
+  }
+  const oldest = await AnalysisLog.findOne({ ipHash, result: 'ok', createdAt: { $gte: since } }).sort({ createdAt: 1 }).lean();
+  const mins = oldest ? Math.max(1, Math.ceil((oldest.createdAt.getTime() + 3600_000 - Date.now()) / 60000)) : 60;
+  return new AppError(429, 'RATE_LIMITED', `You have reached the hourly limit of ${limit} analyses for this network. Try again in about ${mins} ${mins === 1 ? 'minute' : 'minutes'}.`);
+}
+
 r.post(
   '/',
   optionalAuth,
@@ -65,7 +74,7 @@ r.post(
     );
     if (used >= limit) {
       await AnalysisLog.create({ userId: user?._id ?? null, ipHash, result: 'blocked', errorCode: 'RATE_LIMITED', inputLength: requestText.length, model: MODEL });
-      throw new AppError(429, 'RATE_LIMITED', user && !user.isDemo ? "You have used today's analyses." : `You can analyze up to ${limit} requests per hour from this network.`);
+      throw await buildRateLimitError({ useIpHourly, limit, ipHash, since });
     }
 
     let result;
@@ -199,7 +208,7 @@ r.post(
     const replyLen = d.replyText ? d.replyText.length : d.replyMessages.reduce((n, m) => n + m.text.length, 0);
     if (used >= limit) {
       await AnalysisLog.create({ userId: user?._id ?? null, ipHash, result: 'blocked', errorCode: 'RATE_LIMITED', inputLength: replyLen, model: MODEL });
-      throw new AppError(429, 'RATE_LIMITED', `You can analyze up to ${limit} requests per hour from this network.`);
+      throw await buildRateLimitError({ useIpHourly, limit, ipHash, since });
     }
 
     // Re-verify existing quotes and conflicts on the server (never trust client-supplied quotes)

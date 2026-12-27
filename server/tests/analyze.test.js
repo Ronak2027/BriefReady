@@ -174,3 +174,28 @@ test('P2-4, P2-5, P2-6 saves vagueSpansByMsg, accepts 20k-char Hindi payload (~1
   const gotBody = await got.json();
   assert.ok(gotBody.brief.vagueSpansByMsg.m2.some((s) => s.term === 'modern'));
 });
+
+test('5.5 hourly rate limit returns 429 RATE_LIMITED with minutes until reset', async (t) => {
+  await AnalysisLog.deleteMany({});
+  await AppSetting.findOneAndUpdate({ key: 'main' }, { guestAnalysesPerHour: 1, userAnalysesPerDay: 100 }, { upsert: true });
+  clearCaches();
+
+  t.mock.method(ai.models, 'generateContent', async () => ({ text: validAiResponse }));
+
+  const first = await fetch(`${baseUrl}/api/analyze`, {
+    method: 'POST',
+    headers: { cookie: demoCookie, 'content-type': 'application/json' },
+    body: JSON.stringify({ text: 'I need a bakery website', save: false }),
+  });
+  assert.equal(first.status, 200);
+
+  const second = await fetch(`${baseUrl}/api/analyze`, {
+    method: 'POST',
+    headers: { cookie: demoCookie, 'content-type': 'application/json' },
+    body: JSON.stringify({ text: 'I need a bakery website', save: false }),
+  });
+  assert.equal(second.status, 429);
+  const errBody = await second.json();
+  assert.equal(errBody.error.code, 'RATE_LIMITED');
+  assert.match(errBody.error.message, /Try again in about \d+ minutes?/i);
+});

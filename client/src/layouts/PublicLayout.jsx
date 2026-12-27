@@ -44,7 +44,6 @@ export function Footer() {
           <a href="/#how-it-works" className="hover:text-ink">Product</a>
           <a href="/#features" className="hover:text-ink">Features</a>
           <a href="/#privacy" className="hover:text-ink">Privacy</a>
-          <a href="/#privacy" className="hover:text-ink">Terms</a>
         </nav>
         <p className="text-xs text-faint">© {new Date().getFullYear()} BriefReady. All rights reserved.</p>
       </div>

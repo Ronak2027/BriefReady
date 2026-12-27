@@ -3,12 +3,13 @@ import { AlertTriangle, ArrowDown, ArrowUp, Check, ChevronDown, ChevronUp, Copy,
 import toast from 'react-hot-toast';
 import { Button, Card, RiskBadge, StatusBadge, Progress, Select, Switch, Menu, STATUS_COLOR } from './ui';
 import { buildSegments, copyText, cx, countsOf, FIELD_LABELS, questionsMessage, STATUS_LABEL } from '../lib/utils';
+import { SAMPLE_REPLY } from '../lib/exampleBrief';
 
 export const DEFAULT_MAX_CHARS = 20000;
 const PLACEHOLDER = 'Example: I need a modern e-commerce website for my clothing brand. It should have product listings, payment integration and a clean design...';
 
 /* ---------- input ---------- */
-export function InputPanel({ text, setText, title, setTitle, save, setSave, canSave, onAnalyze, loading, onCancel, samples, error, collapsed, onExpand, maxChars = DEFAULT_MAX_CHARS }) {
+export function InputPanel({ text, setText, title, setTitle, save, setSave, canSave, onAnalyze, loading, onCancel, samples, error, errorCode, onViewExample, collapsed, onExpand, maxChars = DEFAULT_MAX_CHARS }) {
   if (collapsed) {
     return (
       <div className="no-print card flex items-center justify-between gap-3 px-5 py-3">
@@ -18,8 +19,10 @@ export function InputPanel({ text, setText, title, setTitle, save, setSave, canS
     );
   }
   const over = text.length > maxChars;
+  const isRateLimit = errorCode === 'RATE_LIMITED';
+  const showExampleBtn = !!onViewExample && (isRateLimit || errorCode === 'AI_UNAVAILABLE' || /busy|quota|unavailable|limit/i.test(error || ''));
   return (
-    <Card title="Original Client Request" subtitle="Paste the message or email thread exactly as the client sent it.">
+    <Card title="Original Client Request" subtitle="Paste a message or email thread, or pick a sample below to see how it works.">
       <div className="relative">
         <textarea value={text} onChange={(e) => setText(e.target.value)} placeholder={PLACEHOLDER} rows={7} disabled={loading} aria-label="Client request"
           className={cx('w-full resize-y rounded-lg border bg-white p-3 pb-8 font-mono text-[13px] leading-6 placeholder:text-faint focus:outline-none focus:ring-2 disabled:bg-soft', over ? 'border-bad focus:ring-red-200' : 'border-line focus:border-brand focus:ring-brand-ring')} />
@@ -28,7 +31,12 @@ export function InputPanel({ text, setText, title, setTitle, save, setSave, canS
       {error && (
         <div role="alert" className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-red-200 bg-bad-tint px-3 py-2 text-[13px] text-bad-ink">
           <span>{error}</span>
-          {!loading && <Button size="sm" variant="secondary" onClick={onAnalyze}>Try again</Button>}
+          {!loading && (
+            <div className="flex flex-wrap items-center gap-2">
+              {!isRateLimit && <Button size="sm" variant="secondary" onClick={onAnalyze}>Try again</Button>}
+              {showExampleBtn && <Button size="sm" variant="secondary" onClick={onViewExample}>View an example result</Button>}
+            </div>
+          )}
         </div>
       )}
       <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
@@ -53,7 +61,7 @@ export function InputPanel({ text, setText, title, setTitle, save, setSave, canS
       {canSave && save && (
         <input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Brief title (optional)" maxLength={120} aria-label="Brief title" className="input mt-4 !h-10 max-w-md" />
       )}
-      <p className="mt-4 text-xs text-faint">Pasted text is processed by Google Gemini. Please don't paste confidential client details.</p>
+      <p className="mt-4 text-xs text-faint">Guest briefs stay in this browser tab and are not saved on our server. Pasted text is processed by Google Gemini — please don't paste confidential client details.</p>
     </Card>
   );
 }
@@ -447,6 +455,7 @@ export function ReplyPanel({ value, onChange, onSubmit, onUndo, canUndo, loading
       <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">
           <Button icon={Sparkles} onClick={onSubmit} loading={loading} disabled={!value.trim() || !!limitMsg}>Update brief</Button>
+          <Button variant="ghost" size="sm" onClick={() => onChange(SAMPLE_REPLY)} disabled={loading}>Try sample reply</Button>
           {canUndo && (
             <Button variant="secondary" icon={Undo2} onClick={onUndo} loading={undoing} disabled={loading}>Undo last reply</Button>
           )}

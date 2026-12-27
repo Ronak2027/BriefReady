@@ -126,7 +126,7 @@ export default function Landing() {
             ))}
           </div>
           <p id="privacy" className="mx-auto mt-10 max-w-2xl scroll-mt-24 px-5 text-center text-xs leading-relaxed text-muted">
-            <strong className="text-ink">Your data.</strong> Briefs are stored only for signed-in users who choose to save, and you can delete them at any time. Pasted text is processed by Google Gemini, so please do not paste confidential client details. The API key never reaches your browser.
+            <strong className="text-ink">Your data.</strong> Guest briefs stay in this browser tab and are not saved on our server. Signed-in briefs are saved on our server only when you choose to save, and you can delete them at any time. Pasted text is processed by Google Gemini, so please do not paste confidential client details. The API key never reaches your browser.
           </p>
         </section>
 

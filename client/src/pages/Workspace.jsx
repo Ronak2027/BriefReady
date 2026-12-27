@@ -2,13 +2,14 @@ import { Component, useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import toast from 'react-hot-toast';
 import { ArrowLeft, Check, Copy, Download, FileText, MoreHorizontal, Pencil, Save, Trash2, Info, CopyPlus, Loader2 } from 'lucide-react';
-import { api, errMsg, isCancel } from '../lib/api';
+import { api, errCode, errMsg, isCancel } from '../lib/api';
 import { useAuth } from '../context/Auth';
 import { Button, BriefStatusBadge, ConfirmDialog, ErrorState, Logo, Menu, Modal } from '../components/ui';
 import { AnalysisOverview, AnsweredQuestionsPanel, BriefFieldCard, CompletenessChecklist, ConflictsPanel, DEFAULT_MAX_CHARS, InputPanel, LoadingResult, QuestionsPanel, ReplyPanel, RequestViewer, ThreadReviewPanel } from '../components/workspace';
 import { briefToText, buildWorkspaceData, copyText, cx, countsOf, download, FIELD_KEYS, GUEST_STORAGE_KEY, parseGuestState } from '../lib/utils';
 import { resolveConflict } from '../lib/conflictLogic';
 import { parseThread } from '../lib/thread';
+import { EXAMPLE_RESULT, FALLBACK_SAMPLES } from '../lib/exampleBrief';
 
 function readGuestState() {
   try {
@@ -105,13 +106,14 @@ function WorkspaceInner({ guest = false }) {
   const [text, setText] = useState(savedGuest?.text || '');
   const [title, setTitle] = useState('');
   const [save, setSave] = useState(true);
-  const [samples, setSamples] = useState([]);
+  const [samples, setSamples] = useState(FALLBACK_SAMPLES);
   const [maxChars, setMaxChars] = useState(DEFAULT_MAX_CHARS);
   const [maxMessages, setMaxMessages] = useState(20);
   const [reviewMessages, setReviewMessages] = useState([]);
   const [phase, setPhase] = useState(savedGuest?.phase || 'input'); // input | review | loading | result | empty | error
   const [loadError, setLoadError] = useState('');
   const [inputError, setInputError] = useState('');
+  const [inputErrorCode, setInputErrorCode] = useState('');
   const [data, setData] = useState(savedGuest?.data || null);
   const [replyDraft, setReplyDraft] = useState(savedGuest?.replyDraft || '');
   const [replySummary, setReplySummary] = useState(savedGuest?.replySummary || null);
@@ -142,10 +144,11 @@ function WorkspaceInner({ guest = false }) {
 
   useEffect(() => {
     api.samples().then((d) => {
-      setSamples(d.items || []);
+      const items = d.items || [];
+      setSamples(items.length >= 3 ? items : FALLBACK_SAMPLES);
       if (d.limits?.maxChars) setMaxChars(d.limits.maxChars);
       if (d.limits?.maxMessages) setMaxMessages(d.limits.maxMessages);
-    }).catch(() => {});
+    }).catch(() => setSamples(FALLBACK_SAMPLES));
   }, []);
 
   /* load a saved brief */
@@ -165,6 +168,7 @@ function WorkspaceInner({ guest = false }) {
   const runAnalysis = async (msgsToSend) => {
     if (submittingRef.current) return;
     setInputError('');
+    setInputErrorCode('');
     submittingRef.current = true;
     const seq = ++reqSeqRef.current;
     const ctrl = new AbortController();
@@ -192,7 +196,7 @@ function WorkspaceInner({ guest = false }) {
     } catch (e) {
       if (seq !== reqSeqRef.current) return;
       if (isCancel(e)) { setPhase('input'); return; }
-      setInputError(errMsg(e)); setPhase('input'); toast.error(errMsg(e));
+      setInputError(errMsg(e)); setInputErrorCode(errCode(e) || ''); setPhase('input'); toast.error(errMsg(e));
     } finally {
       if (seq === reqSeqRef.current) submittingRef.current = false;
     }
@@ -290,7 +294,22 @@ function WorkspaceInner({ guest = false }) {
   };
   const exportMd = () => { download(`${(data.title || 'brief').replace(/[^\w-]+/g, '-').slice(0, 50)}.md`, briefToText(data.title, data.fields, data.questions, data.messages, data.conflicts)); toast.success('Brief downloaded'); };
   const copyBrief = async () => { (await copyText(briefToText(data.title, data.fields, data.questions, data.messages, data.conflicts))) ? toast.success('Brief copied to clipboard') : toast.error('Could not copy'); };
-  const reset = () => { if (guest) { clearGuestState(); setData(null); setReviewMessages([]); setReplyDraft(''); setReplySummary(null); setReplyError(''); setPhase('input'); setDirty(false); setInputError(''); } else nav('/workspace/new'); };
+  const viewExampleResult = () => {
+    setData(EXAMPLE_RESULT);
+    setReplySummary(null);
+    setReplyError('');
+    setDirty(false);
+    setPhase('result');
+    setActiveKey(null);
+  };
+
+  const backToMyText = () => {
+    setData(null);
+    setPhase('input');
+    setDirty(false);
+  };
+
+  const reset = () => { if (guest) { clearGuestState(); setData(null); setReviewMessages([]); setReplyDraft(''); setReplySummary(null); setReplyError(''); setPhase('input'); setDirty(false); setInputError(''); setInputErrorCode(''); } else nav('/workspace/new'); };
 
   const runReply = async (reviewedMsgs = null) => {
     if (replyLoading || !data) return;
@@ -468,7 +487,7 @@ function WorkspaceInner({ guest = false }) {
 
       {!busyLoad && phase !== 'error' && phase !== 'empty' && phase !== 'review' && (
         <InputPanel text={text} setText={setText} title={title} setTitle={setTitle} save={save} setSave={setSave} canSave={signedIn && !hasResult}
-          onAnalyze={analyze} loading={phase === 'loading'} onCancel={cancel} samples={samples} error={inputError} collapsed={hasResult} onExpand={reset} maxChars={maxChars} />
+          onAnalyze={analyze} loading={phase === 'loading'} onCancel={cancel} samples={samples} error={inputError} errorCode={inputErrorCode} onViewExample={viewExampleResult} collapsed={hasResult} onExpand={data?.isExample ? backToMyText : reset} maxChars={maxChars} />
       )}
 
       {phase === 'review' && (
@@ -524,7 +543,14 @@ function WorkspaceInner({ guest = false }) {
             </div>
           </div>
 
-          {guest && (
+          {data.isExample && (
+            <div role="status" className="no-print flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-200 bg-warn-tint px-4 py-3 text-[13px] text-warn-ink">
+              <span><strong>Saved example brief.</strong> This is a sample result, not an analysis of your pasted text.</span>
+              <Button size="sm" variant="secondary" onClick={backToMyText}>Back to my text</Button>
+            </div>
+          )}
+
+          {guest && !data.isExample && (
             <div className="no-print flex flex-wrap items-center justify-between gap-3 rounded-lg border border-indigo-100 bg-brand-tint px-4 py-3 text-[13px]">
               <span className="text-slate-700"><Info className="mr-1.5 inline h-4 w-4 text-brand" />Edits here stay in this tab and nothing is saved. Create an account to save briefs{limitNote != null && ` (${limitNote} guest ${limitNote === 1 ? 'analysis' : 'analyses'} left this hour)`}.</span>
               <Link to="/register" className="font-semibold text-brand hover:underline">Create account</Link>

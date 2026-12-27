@@ -665,13 +665,25 @@ test('5.0b: detectOnePageConflict flags "a separate gallery page" next to a one-
   const applied = applyConflictEffects(verifiedFields, conflicts, [], DEFAULT_SETTINGS);
   assert.equal(applied.fields.find((f) => f.key === 'pages').status, 'unclear');
 
-  // Still does NOT flag sections or brochure
+  // Still does NOT flag sections or brochure or negated separate pages
   const secText = 'I want a one-page site with sections for menu, contact and photos.';
   const secMsgs = [{ id: 'm1', order: 0, sender: 'Client', role: 'client', text: secText }];
   const secFields = verifyThreadFields(secMsgs, [
     { key: 'pages', status: 'confirmed', value: 'one-page site', evidence: [{ messageId: 'm1', quote: 'one-page site with sections for menu, contact and photos' }] },
   ]);
   assert.equal(verifyConflicts(secMsgs, [], secFields).length, 0);
+
+  for (const negText of [
+    'I want a one-page site. No separate pages please.',
+    'I want a one-page site, not a separate page.',
+    'I want a one-page site without separate pages.',
+  ]) {
+    const negMsgs = [{ id: 'm1', order: 0, sender: 'Client', role: 'client', text: negText }];
+    const negFields = verifyThreadFields(negMsgs, [
+      { key: 'pages', status: 'confirmed', value: 'one-page site', evidence: [{ messageId: 'm1', quote: negText }] },
+    ]);
+    assert.equal(verifyConflicts(negMsgs, [], negFields).length, 0, `Should not flag: ${negText}`);
+  }
 });
 
 test('5.0c: Resolved question ticks and edited question text survive First, Second, Not a conflict, and Undo', () => {
