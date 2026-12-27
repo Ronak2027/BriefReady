@@ -2,7 +2,7 @@
 
 BriefReady turns vague, multi-message client requests into structured, editable project briefs. Every extracted detail is verified against the client's exact words, ranked client questions highlight delivery risks, contradictions are flagged side-by-side, and client replies update the brief without overwriting your edits.
 
-- **Live site:** *(Add your Vercel production URL here)*
+- **Live site:** https://briefready-seven-tau.vercel.app
 - **Repository:** https://github.com/Ronak2027/BriefReady
 
 ---
