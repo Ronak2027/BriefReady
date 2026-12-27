@@ -18,7 +18,8 @@ const validAiResponse = JSON.stringify({
     key,
     status: key === 'deliverable' ? 'confirmed' : 'missing',
     value: key === 'deliverable' ? 'Bakery website' : '',
-    quote: key === 'deliverable' ? 'I need a bakery website' : '',
+    evidence: key === 'deliverable' ? [{ messageId: 'm1', quote: 'I need a bakery website' }] : [],
+    history: [],
     vagueTerms: [],
   })),
   questions: FIELD_KEYS.filter((k) => k !== 'deliverable').map((key) => ({
@@ -111,9 +112,10 @@ test('Review 3 cancelled analyze does not save brief and Cancel then Analyse lea
     (err) => err.name === 'AbortError',
   );
 
-  // Wait for the server-side AI call to finish and verify it did NOT save
+  // Wait for the server-side AI call to finish and verify it did NOT save the brief, but DID log usage (Fix B)
   await new Promise((r) => setTimeout(r, 200));
   assert.equal(await Brief.countDocuments({ userId: normalUser._id }), 0);
+  assert.equal(await AnalysisLog.countDocuments({ userId: normalUser._id, result: 'ok', saved: false }), 1);
 
   // Now run Analyse again without cancelling -> exactly one saved brief
   const res2 = await fetch(`${baseUrl}/api/analyze`, {

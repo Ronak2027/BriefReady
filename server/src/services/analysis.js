@@ -1,23 +1,55 @@
 import { FIELD_LABELS } from '../config/index.js';
 import { generateBrief, MODEL } from './gemini.js';
-import { getLexicon, getSettings, scanVague, verifyFields, rankQuestions, countStatuses } from './core.js';
+import { getLexicon, getSettings, scanVague, verifyThreadFields, rankQuestions, countStatuses } from './core.js';
+import { parseThread } from './thread.js';
 
-export async function analyzeText(text) {
+const escapePromptTags = (s) =>
+  String(s || '')
+    .replace(/<\/\s*(client_request|message)\s*>/gi, '&lt;/$1&gt;')
+    .replace(/<\s*(client_request|message)(\b[^>]*)>/gi, '&lt;$1$2&gt;');
+
+const unescapePromptTags = (s) =>
+  String(s || '')
+    .replace(/&lt;\/(client_request|message)&gt;/gi, '</$1>')
+    .replace(/&lt;(client_request|message)([^&]*)&gt;/gi, '<$1$2>');
+
+const escAttr = (s) => String(s || '').replace(/"/g, "'").replace(/[<>]/g, '');
+
+export async function analyzeText(input) {
+  const rawText = typeof input === 'string' ? input : input?.text || '';
+  const messages =
+    typeof input === 'object' && Array.isArray(input.messages) && input.messages.length > 0
+      ? input.messages.map((m, i) => ({
+          id: m.id || `m${i + 1}`,
+          order: i,
+          sender: m.sender || 'Client',
+          role: m.role || 'client',
+          sentAt: m.sentAt ?? null,
+          kind: i === 0 ? 'request' : m.kind || 'reply',
+          text: String(m.text || ''),
+        }))
+      : parseThread(rawText);
+
   const [settings, lexicon] = await Promise.all([getSettings(), getLexicon()]);
-  // escape closing tags so pasted text cannot end the sandbox early
-  const safe = text.replace(/<\/\s*client_request\s*>/gi, '&lt;/client_request&gt;');
-  // vague terms are shown to the model; offsets are always computed on the original text
   const terms = lexicon.map((t) => t.term).join(', ');
-  const contents = `Known vague terms: ${terms || '(none)'}\n\n<client_request>\n${safe}\n</client_request>`;
+  const msgXml = messages
+    .map((m) => `<message id="${escAttr(m.id)}" sender="${escAttr(m.sender)}" role="${escAttr(m.role)}">\n${escapePromptTags(m.text)}\n</message>`)
+    .join('\n');
+  const contents = `Known vague terms: ${terms || '(none)'}\n\n<client_request>\n${msgXml}\n</client_request>`;
 
   const model = await generateBrief(contents);
-  // the escaped text is what the model saw; map any escaped quote back to the original
-  const unescaped = {
-    ...model,
-    fields: model.fields.map((f) => ({ ...f, quote: f.quote.replaceAll('&lt;/client_request&gt;', '</client_request>') })),
-  };
-  const vagueSpans = scanVague(text, lexicon);
-  const fields = verifyFields(text, unescaped.fields, vagueSpans);
+  const unescapedFields = model.fields.map((f) => ({
+    ...f,
+    evidence: (f.evidence || []).map((ev) => ({ ...ev, quote: unescapePromptTags(ev.quote) })),
+    history: (f.history || []).map((h) => ({
+      ...h,
+      evidence: (h.evidence || []).map((ev) => ({ ...ev, quote: unescapePromptTags(ev.quote) })),
+    })),
+  }));
+
+  const vagueSpansByMsg = Object.fromEntries(messages.map((m) => [m.id, scanVague(m.text, lexicon)]));
+  const vagueSpans = messages.length === 1 ? vagueSpansByMsg[messages[0].id] || [] : [];
+  const fields = verifyThreadFields(messages, unescapedFields, vagueSpansByMsg);
   const questions = rankQuestions(fields, model.questions, settings, FIELD_LABELS);
-  return { fields, questions, vagueSpans, counts: countStatuses(fields), model: MODEL };
+  return { messages, fields, questions, vagueSpans, vagueSpansByMsg, counts: countStatuses(fields), model: MODEL };
 }

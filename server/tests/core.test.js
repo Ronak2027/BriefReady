@@ -177,8 +177,10 @@ test('Review 4 parseGuestState rejects corrupt or incomplete sessionStorage data
   assert.equal(valid.limitNote, 29);
 });
 
-test('Review 5 buildBriefTitle skips greetings and Subject lines', () => {
+test('Review 5 buildBriefTitle skips greetings and Subject lines without stripping normal words', () => {
   const noDeliv = [{ key: 'deliverable', status: 'missing', value: '' }];
   assert.equal(buildBriefTitle('Hi. I need a bakery website', noDeliv), 'I need a bakery website');
   assert.equal(buildBriefTitle('Subject: Bakery\nHello,\nI need a bakery website.', noDeliv), 'I need a bakery website.');
+  assert.equal(buildBriefTitle('Hire a developer', noDeliv), 'Hire a developer');
+  assert.equal(buildBriefTitle('History quiz app', noDeliv), 'History quiz app');
 });

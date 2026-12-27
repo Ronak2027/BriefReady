@@ -17,6 +17,38 @@ const userSchema = new Schema(
   opts,
 );
 
+const evidenceSchema = new Schema(
+  {
+    messageId: { type: String, required: true },
+    quote: { type: String, required: true },
+    start: Number,
+    end: Number,
+  },
+  { _id: false },
+);
+
+const historySchema = new Schema(
+  {
+    value: { type: String, default: '' },
+    status: { type: String, enum: STATUSES, required: true },
+    evidence: [evidenceSchema],
+  },
+  { _id: false },
+);
+
+const messageSchema = new Schema(
+  {
+    id: { type: String, required: true },
+    order: { type: Number, required: true },
+    sender: { type: String, default: 'Client' },
+    role: { type: String, enum: ['client', 'me', 'unknown'], default: 'client' },
+    sentAt: { type: String, default: null },
+    kind: { type: String, enum: ['request', 'reply'], default: 'request' },
+    text: { type: String, default: '' },
+  },
+  { _id: false },
+);
+
 const fieldSchema = new Schema(
   {
     key: { type: String, enum: FIELD_KEYS, required: true },
@@ -25,6 +57,8 @@ const fieldSchema = new Schema(
     quote: { type: String, default: null },
     start: Number,
     end: Number,
+    evidence: [evidenceSchema],
+    history: [historySchema],
     vagueTerms: [String],
     demoted: { type: Boolean, default: false },
     edited: { type: Boolean, default: false },
@@ -51,6 +85,7 @@ const briefSchema = new Schema(
     userId: { type: Schema.Types.ObjectId, ref: 'User', required: true, index: true },
     title: { type: String, required: true, trim: true, maxlength: 120 },
     requestText: { type: String, required: true },
+    messages: [messageSchema],
     fields: [fieldSchema],
     questions: [questionSchema],
     vagueSpans: [{ _id: false, term: String, start: Number, end: Number }],

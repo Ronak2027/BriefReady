@@ -33,7 +33,7 @@ app.use(
 );
 app.use(compression());
 app.use(cors({ origin: env.clientOrigin, credentials: true }));
-app.use(express.json({ limit: '60kb' }));
+app.use(express.json({ limit: '100kb' }));
 app.use(cookieParser());
 
 // reject non-JSON writes (basic CSRF hardening alongside SameSite=Lax)
@@ -69,9 +69,14 @@ app.get('/api/health', (_req, res) => {
   const up = mongoose.connection.readyState === 1;
   res.status(up ? 200 : 503).json({ status: up ? 'ok' : 'down', db: up ? 'up' : 'down' });
 });
+import { getSettings } from './services/core.js';
+
 app.get('/api/samples', wrap(async (_req, res) => {
-  const items = await SampleRequest.find({ isActive: true }).sort({ createdAt: 1 }).lean();
-  res.json({ items: items.map((s) => ({ id: s._id, title: s.title, category: s.category, text: s.text })) });
+  const [items, settings] = await Promise.all([SampleRequest.find({ isActive: true }).sort({ createdAt: 1 }).lean(), getSettings()]);
+  res.json({
+    items: items.map((s) => ({ id: s._id, title: s.title, category: s.category, text: s.text })),
+    limits: { maxChars: settings.maxChars, maxMessages: settings.maxMessages || 20 },
+  });
 }));
 app.use('/api/auth', authRoutes);
 app.use('/api/analyze', analyzeRoutes);

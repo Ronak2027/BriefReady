@@ -42,12 +42,24 @@ export function buildSegments(text, fields, vagueSpans = []) {
   return out;
 }
 
-export function briefToText(title, fields, questions) {
+export function briefToText(title, fields, questions, messages = []) {
+  const msgMap = Object.fromEntries((messages || []).map((m) => [m.id, m]));
   const lines = [`# ${title || 'Project brief'}`, ''];
   fields.forEach((f) => {
     lines.push(`## ${FIELD_LABELS[f.key]} [${STATUS_LABEL[f.status]}]`);
     lines.push(f.status === 'missing' || !f.value ? 'To be confirmed' : f.value);
-    if (f.quote && f.status !== 'missing') lines.push(`Client said: "${f.quote}"`);
+    if (f.status !== 'missing') {
+      const evs = f.evidence?.length ? f.evidence : f.quote ? [{ messageId: messages[0]?.id || 'm1', quote: f.quote }] : [];
+      evs.forEach((ev) => {
+        const m = msgMap[ev.messageId];
+        const who = m ? `${m.sender || 'Client'}${m.sentAt ? `, ${m.sentAt}` : ''}` : 'Client';
+        lines.push(`Client said (${who}): "${ev.quote}"`);
+      });
+      (f.history || []).forEach((h) => {
+        const hm = h.evidence?.[0] ? msgMap[h.evidence[0].messageId] : null;
+        lines.push(`Earlier: ${h.value}${hm?.sentAt ? ` (${hm.sentAt})` : ''}`);
+      });
+    }
     lines.push('');
   });
   if (questions?.length) {
@@ -86,7 +98,7 @@ export function download(filename, text, type = 'text/markdown') {
 
 export const cx = (...c) => c.filter(Boolean).join(' ');
 
-export const GUEST_STORAGE_KEY = 'briefready.guest.v1';
+export const GUEST_STORAGE_KEY = 'briefready.guest.v2';
 const VALID_STATUSES = new Set(['confirmed', 'unclear', 'missing']);
 const VALID_KEYS = new Set(FIELD_KEYS);
 

@@ -5,8 +5,9 @@ import { ArrowLeft, Check, Copy, Download, FileText, MoreHorizontal, Pencil, Sav
 import { api, errMsg, isCancel } from '../lib/api';
 import { useAuth } from '../context/Auth';
 import { Button, BriefStatusBadge, ConfirmDialog, ErrorState, Logo, Menu, Modal } from '../components/ui';
-import { AnalysisOverview, BriefFieldCard, CompletenessChecklist, InputPanel, LoadingResult, QuestionsPanel, RequestViewer, MAX_CHARS } from '../components/workspace';
+import { AnalysisOverview, BriefFieldCard, CompletenessChecklist, DEFAULT_MAX_CHARS, InputPanel, LoadingResult, QuestionsPanel, RequestViewer, ThreadReviewPanel } from '../components/workspace';
 import { briefToText, copyText, cx, countsOf, download, FIELD_KEYS, GUEST_STORAGE_KEY, parseGuestState } from '../lib/utils';
+import { parseThread } from '../lib/thread';
 
 function readGuestState() {
   try {
@@ -104,7 +105,9 @@ function WorkspaceInner({ guest = false }) {
   const [title, setTitle] = useState('');
   const [save, setSave] = useState(true);
   const [samples, setSamples] = useState([]);
-  const [phase, setPhase] = useState(savedGuest?.phase || 'input'); // input | loading | result | empty | error
+  const [maxChars, setMaxChars] = useState(DEFAULT_MAX_CHARS);
+  const [reviewMessages, setReviewMessages] = useState([]);
+  const [phase, setPhase] = useState(savedGuest?.phase || 'input'); // input | review | loading | result | empty | error
   const [loadError, setLoadError] = useState('');
   const [inputError, setInputError] = useState('');
   const [data, setData] = useState(savedGuest?.data || null);
@@ -128,7 +131,12 @@ function WorkspaceInner({ guest = false }) {
     writeGuestState({ text, data, phase, limitNote, dirty });
   }, [guest, text, data, phase, limitNote, dirty]);
 
-  useEffect(() => { api.samples().then((d) => setSamples(d.items)).catch(() => {}); }, []);
+  useEffect(() => {
+    api.samples().then((d) => {
+      setSamples(d.items || []);
+      if (d.limits?.maxChars) setMaxChars(d.limits.maxChars);
+    }).catch(() => {});
+  }, []);
 
   /* load a saved brief */
   const load = useCallback(async (briefId) => {
@@ -144,17 +152,16 @@ function WorkspaceInner({ guest = false }) {
   }, [id, guest, load]);
 
   /* analyse */
-  const analyze = async () => {
+  const runAnalysis = async (msgsToSend) => {
     if (submittingRef.current) return;
     setInputError('');
-    if (!text.trim()) return setInputError('Paste a client request first.');
     submittingRef.current = true;
     const seq = ++reqSeqRef.current;
     const ctrl = new AbortController();
     abort.current = ctrl;
     setPhase('loading');
     try {
-      const r = await api.analyze({ text, title: title || undefined, save: signedIn ? save : false }, ctrl.signal);
+      const r = await api.analyze({ text, messages: msgsToSend, title: title || undefined, save: signedIn ? save : false }, ctrl.signal);
       if (seq !== reqSeqRef.current) return;
       const res = r.result;
       if (res.empty || res.fields.every((f) => f.status === 'missing')) {
@@ -164,7 +171,18 @@ function WorkspaceInner({ guest = false }) {
         setDirty(false);
         return;
       }
-      setData({ id: r.briefId, title: title || res.title || text.replace(/\s+/g, ' ').slice(0, 60), requestText: text, fields: res.fields, questions: res.questions, vagueSpans: res.vagueSpans, model: res.model, createdAt: new Date().toISOString() });
+      setData({
+        id: r.briefId,
+        title: title || res.title || text.replace(/\s+/g, ' ').slice(0, 60),
+        requestText: res.requestText || text,
+        messages: res.messages || msgsToSend,
+        fields: res.fields,
+        questions: res.questions,
+        vagueSpans: res.vagueSpans,
+        vagueSpansByMsg: res.vagueSpansByMsg,
+        model: res.model,
+        createdAt: new Date().toISOString(),
+      });
       setLimitNote(guest ? r.remaining : null);
       setPhase('result'); setDirty(false); setActiveKey(null);
       toast.success('Analysis completed');
@@ -176,6 +194,18 @@ function WorkspaceInner({ guest = false }) {
     } finally {
       if (seq === reqSeqRef.current) submittingRef.current = false;
     }
+  };
+  const analyze = () => {
+    if (submittingRef.current) return;
+    setInputError('');
+    if (!text.trim()) return setInputError('Paste a client request first.');
+    const parsed = parseThread(text);
+    if (parsed.length > 1) {
+      setReviewMessages(parsed);
+      setPhase('review');
+      return;
+    }
+    runAnalysis(parsed);
   };
   const cancel = () => {
     reqSeqRef.current++;
@@ -198,9 +228,10 @@ function WorkspaceInner({ guest = false }) {
     document.getElementById(`field-${key}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
     setTimeout(() => setPulseKey((k) => (k === key ? null : k)), 1000);
   };
-  const selectQuote = (key) => {
+  const selectQuote = (key, messageId) => {
     setActiveKey(key);
-    if (window.matchMedia('(max-width: 1023px)').matches) document.getElementById('request-card')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    const el = (messageId && document.getElementById(`msg-${messageId}`)) || document.getElementById('request-card');
+    el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
   };
 
   /* persistence */
@@ -238,9 +269,9 @@ function WorkspaceInner({ guest = false }) {
     setDelBusy(true);
     try { await api.deleteBrief(data.id); toast.success('Brief deleted'); nav('/history'); } catch (e) { toast.error(errMsg(e)); setDelBusy(false); }
   };
-  const exportMd = () => { download(`${(data.title || 'brief').replace(/[^\w-]+/g, '-').slice(0, 50)}.md`, briefToText(data.title, data.fields, data.questions)); toast.success('Brief downloaded'); };
-  const copyBrief = async () => { (await copyText(briefToText(data.title, data.fields, data.questions))) ? toast.success('Brief copied to clipboard') : toast.error('Could not copy'); };
-  const reset = () => { if (guest) { clearGuestState(); setData(null); setPhase('input'); setDirty(false); setInputError(''); } else nav('/workspace/new'); };
+  const exportMd = () => { download(`${(data.title || 'brief').replace(/[^\w-]+/g, '-').slice(0, 50)}.md`, briefToText(data.title, data.fields, data.questions, data.messages)); toast.success('Brief downloaded'); };
+  const copyBrief = async () => { (await copyText(briefToText(data.title, data.fields, data.questions, data.messages))) ? toast.success('Brief copied to clipboard') : toast.error('Could not copy'); };
+  const reset = () => { if (guest) { clearGuestState(); setData(null); setReviewMessages([]); setPhase('input'); setDirty(false); setInputError(''); } else nav('/workspace/new'); };
 
   const hasResult = phase === 'result' && data;
   const busyLoad = phase === 'loading' && !!id && id !== 'new' && !data;
@@ -259,9 +290,20 @@ function WorkspaceInner({ guest = false }) {
 
       {phase === 'error' && <div className="card"><ErrorState message={loadError} onRetry={() => load(id)} /></div>}
 
-      {!busyLoad && phase !== 'error' && phase !== 'empty' && (
+      {!busyLoad && phase !== 'error' && phase !== 'empty' && phase !== 'review' && (
         <InputPanel text={text} setText={setText} title={title} setTitle={setTitle} save={save} setSave={setSave} canSave={signedIn && !hasResult}
-          onAnalyze={analyze} loading={phase === 'loading'} onCancel={cancel} samples={samples} error={inputError} collapsed={hasResult} onExpand={reset} />
+          onAnalyze={analyze} loading={phase === 'loading'} onCancel={cancel} samples={samples} error={inputError} collapsed={hasResult} onExpand={reset} maxChars={maxChars} />
+      )}
+
+      {phase === 'review' && (
+        <ThreadReviewPanel
+          messages={reviewMessages}
+          onChange={setReviewMessages}
+          onAnalyze={() => runAnalysis(reviewMessages)}
+          onTreatAsOne={() => runAnalysis([{ id: 'm1', order: 0, sender: 'Client', role: 'client', sentAt: null, kind: 'request', text }])}
+          onBack={() => setPhase('input')}
+          loading={phase === 'loading'}
+        />
       )}
 
       {guest && !hasResult && (
@@ -315,7 +357,7 @@ function WorkspaceInner({ guest = false }) {
 
           <div className="grid items-start gap-5 lg:grid-cols-[38%_minmax(0,1fr)]">
             <div className="space-y-5 lg:sticky lg:top-24">
-              <RequestViewer text={data.requestText} fields={data.fields} vagueSpans={data.vagueSpans || []} activeKey={activeKey} onSelect={select} createdAt={data.createdAt} />
+              <RequestViewer text={data.requestText} messages={data.messages} fields={data.fields} vagueSpans={data.vagueSpans || []} vagueSpansByMsg={data.vagueSpansByMsg || {}} activeKey={activeKey} onSelect={select} createdAt={data.createdAt} />
               <AnalysisOverview fields={data.fields} />
             </div>
             <div className="min-w-0 space-y-5">
@@ -323,7 +365,7 @@ function WorkspaceInner({ guest = false }) {
                 <header className="border-b border-line px-5 py-4"><h2 className="text-[15px] font-semibold">Generated Project Brief</h2><p className="mt-0.5 text-xs text-muted">Review and refine the information extracted from the request.</p></header>
                 <div className="space-y-3 p-4">
                   {FIELD_KEYS.map((k) => data.fields.find((f) => f.key === k)).filter(Boolean).map((f) => (
-                    <BriefFieldCard key={f.key} field={f} active={activeKey === f.key} pulse={pulseKey === f.key} onSelectQuote={() => selectQuote(f.key)} onChange={(p) => patchField(f.key, p)} />
+                    <BriefFieldCard key={f.key} field={f} messages={data.messages || []} active={activeKey === f.key} pulse={pulseKey === f.key} onSelectQuote={(msgId) => selectQuote(f.key, msgId)} onChange={(p) => patchField(f.key, p)} />
                   ))}
                 </div>
               </section>

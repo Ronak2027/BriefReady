@@ -18,6 +18,11 @@ const samples = [
   ['Restaurant landing page', 'Web', 'Hi, can you make a website for my restaurant? Customers should see the menu and book a table. Make it look professional, we have our logo already. Need it soon.'],
   ['Internal dashboard', 'Dashboard', 'Our sales team needs a dashboard to track monthly revenue by region. It should pull from our Salesforce data and be scalable. Delivery in 6 weeks, budget 8k.'],
   ['Vague redesign', 'Design', 'Our site looks old. Please redesign it asap and make it awesome.'],
+  [
+    'Bakery website email thread',
+    'Web',
+    `From: Client\nDate: 2 Dec 2026\nI want a simple one-page site for my bakery. It should have a shop, a blog, customer login, table booking and a separate gallery page. Launch on 15 January 2027. We will send the photos.\n\nFrom: Client\nDate: 5 Dec 2026\nActually make the launch 30 January 2027. Payments through Razorpay. Also you should provide all the photos.`,
+  ],
 ];
 
 await mongoose.connect(env.mongoUri);

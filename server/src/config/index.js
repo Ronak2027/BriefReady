@@ -39,7 +39,8 @@ export const STATUSES = ['confirmed', 'unclear', 'missing'];
 export const DEFAULT_SETTINGS = {
   fieldWeights: { deliverable: 1.0, deadline: 0.9, done: 0.9, features: 0.8, content: 0.7, pages: 0.6, responsibilities: 0.6, style: 0.4 },
   statusFactors: { missing: 1, unclear: 0.8 },
-  maxChars: 5000,
+  maxChars: 20000,
+  maxMessages: 20,
   guestAnalysesPerHour: 30,
   userAnalysesPerDay: 100,
   minQuestions: 5,

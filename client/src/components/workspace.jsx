@@ -1,14 +1,14 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Check, ChevronDown, ChevronUp, Copy, CornerDownRight, Eraser, Pencil, RotateCcw, Sparkles, CheckCircle2, Circle, Undo2 } from 'lucide-react';
+import { ArrowDown, ArrowUp, Check, ChevronDown, ChevronUp, Copy, CornerDownRight, Eraser, Pencil, RotateCcw, Sparkles, CheckCircle2, Circle, Trash2, Undo2 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { Button, Card, RiskBadge, StatusBadge, Progress, Select, Switch, Menu, STATUS_COLOR } from './ui';
 import { buildSegments, copyText, cx, countsOf, FIELD_LABELS, questionsMessage, STATUS_LABEL } from '../lib/utils';
 
-export const MAX_CHARS = 5000;
+export const DEFAULT_MAX_CHARS = 20000;
 const PLACEHOLDER = 'Example: I need a modern e-commerce website for my clothing brand. It should have product listings, payment integration and a clean design...';
 
 /* ---------- input ---------- */
-export function InputPanel({ text, setText, title, setTitle, save, setSave, canSave, onAnalyze, loading, onCancel, samples, error, collapsed, onExpand }) {
+export function InputPanel({ text, setText, title, setTitle, save, setSave, canSave, onAnalyze, loading, onCancel, samples, error, collapsed, onExpand, maxChars = DEFAULT_MAX_CHARS }) {
   if (collapsed) {
     return (
       <div className="card flex items-center justify-between gap-3 px-5 py-3">
@@ -17,13 +17,13 @@ export function InputPanel({ text, setText, title, setTitle, save, setSave, canS
       </div>
     );
   }
-  const over = text.length > MAX_CHARS;
+  const over = text.length > maxChars;
   return (
-    <Card title="Original Client Request" subtitle="Paste the message exactly as the client sent it.">
+    <Card title="Original Client Request" subtitle="Paste the message or email thread exactly as the client sent it.">
       <div className="relative">
         <textarea value={text} onChange={(e) => setText(e.target.value)} placeholder={PLACEHOLDER} rows={7} disabled={loading} aria-label="Client request"
           className={cx('w-full resize-y rounded-lg border bg-white p-3 pb-8 font-mono text-[13px] leading-6 placeholder:text-faint focus:outline-none focus:ring-2 disabled:bg-soft', over ? 'border-bad focus:ring-red-200' : 'border-line focus:border-brand focus:ring-brand-ring')} />
-        <span className={cx('pointer-events-none absolute bottom-2.5 right-3 text-xs', over ? 'font-semibold text-bad' : 'text-faint')}>{text.length.toLocaleString()} / {MAX_CHARS.toLocaleString()}</span>
+        <span className={cx('pointer-events-none absolute bottom-2.5 right-3 text-xs', over ? 'font-semibold text-bad' : 'text-faint')}>{text.length.toLocaleString()} / {maxChars.toLocaleString()}</span>
       </div>
       {error && (
         <div role="alert" className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-red-200 bg-bad-tint px-3 py-2 text-[13px] text-bad-ink">
@@ -67,11 +67,96 @@ export function LoadingResult() {
   );
 }
 
+/* ---------- thread review step ---------- */
+export function ThreadReviewPanel({ messages, onChange, onAnalyze, onTreatAsOne, onBack, loading }) {
+  const move = (idx, dir) => {
+    const next = [...messages];
+    const target = idx + dir;
+    if (target < 0 || target >= next.length) return;
+    [next[idx], next[target]] = [next[target], next[idx]];
+    onChange(next.map((m, i) => ({ ...m, order: i, kind: i === 0 ? 'request' : 'reply' })));
+  };
+  const setRole = (idx, role) => onChange(messages.map((m, i) => (i === idx ? { ...m, role } : m)));
+  const remove = (idx) => {
+    if (messages.length <= 1) return;
+    onChange(messages.filter((_, i) => i !== idx).map((m, i) => ({ ...m, order: i, kind: i === 0 ? 'request' : 'reply' })));
+  };
+
+  return (
+    <Card title={`We found ${messages.length} messages`} subtitle="Confirm who sent each message and their order (oldest first) before analysing.">
+      <div className="space-y-3">
+        {messages.map((m, i) => (
+          <div key={m.id} className="rounded-lg border border-line bg-page p-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <span className="rounded bg-white px-2 py-0.5 font-semibold text-ink ring-1 ring-line">{m.sender || 'Client'}</span>
+                <span className="text-muted">{m.sentAt || 'No date'}</span>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <div className="inline-flex rounded-md border border-line bg-white p-0.5 text-xs">
+                  <button type="button" onClick={() => setRole(i, 'client')} className={cx('rounded px-2 py-1 font-medium', m.role === 'client' ? 'bg-brand text-white' : 'text-muted hover:text-ink')}>Client</button>
+                  <button type="button" onClick={() => setRole(i, 'me')} className={cx('rounded px-2 py-1 font-medium', m.role === 'me' ? 'bg-brand text-white' : 'text-muted hover:text-ink')}>Me</button>
+                </div>
+                <button type="button" className="icon-btn !h-7 !w-7" disabled={i === 0} onClick={() => move(i, -1)} aria-label="Move message up" title="Move up"><ArrowUp className="h-3.5 w-3.5" /></button>
+                <button type="button" className="icon-btn !h-7 !w-7" disabled={i === messages.length - 1} onClick={() => move(i, 1)} aria-label="Move message down" title="Move down"><ArrowDown className="h-3.5 w-3.5" /></button>
+                <button type="button" className="icon-btn !h-7 !w-7 hover:!bg-bad-tint hover:!text-bad" disabled={messages.length <= 1} onClick={() => remove(i)} aria-label="Remove message" title="Remove"><Trash2 className="h-3.5 w-3.5" /></button>
+              </div>
+            </div>
+            <p className="mt-2 line-clamp-2 font-mono text-xs leading-relaxed text-slate-600">{m.text}</p>
+          </div>
+        ))}
+      </div>
+      <div className="mt-4 flex flex-wrap items-center gap-2">
+        <Button icon={Sparkles} onClick={onAnalyze} loading={loading}>Analyse Request</Button>
+        <Button variant="secondary" onClick={onTreatAsOne} disabled={loading}>Treat as one message</Button>
+        <Button variant="ghost" onClick={onBack} disabled={loading}>Back to edit</Button>
+      </div>
+    </Card>
+  );
+}
+
 /* ---------- original request ---------- */
-export function RequestViewer({ text, fields, vagueSpans, activeKey, onSelect, createdAt }) {
-  const segs = useMemo(() => buildSegments(text, fields, vagueSpans), [text, fields, vagueSpans]);
-  const active = fields.find((f) => f.key === activeKey);
+function MessageBody({ message, fields, vagueSpans, activeKey, onSelect }) {
+  const msgFields = useMemo(
+    () =>
+      fields
+        .filter((f) => f.status !== 'missing')
+        .flatMap((f) => {
+          const evs = f.evidence?.length ? f.evidence : f.quote ? [{ messageId: message.id, quote: f.quote, start: f.start, end: f.end }] : [];
+          return evs
+            .filter((ev) => ev.messageId === message.id && ev.start != null && ev.end > ev.start)
+            .map((ev) => ({ key: f.key, status: f.status, quote: ev.quote, start: ev.start, end: ev.end }));
+        }),
+    [fields, message.id],
+  );
+  const segs = useMemo(() => buildSegments(message.text, msgFields, vagueSpans), [message.text, msgFields, vagueSpans]);
   const next = (keys) => keys[(keys.indexOf(activeKey) + 1) % keys.length];
+  return (
+    <p className="whitespace-pre-wrap break-words rounded-lg border border-line bg-page p-3.5 font-mono text-[13px] leading-7 text-slate-700">
+      {segs.map((s, i) => {
+        if (!s.status && !s.vague) return <span key={i}>{s.text}</span>;
+        const cls = cx(
+          'rounded-[3px] px-0.5 transition-colors duration-150',
+          s.status === 'confirmed' && 'bg-emerald-100 text-emerald-950 hover:bg-emerald-200',
+          s.status === 'unclear' && 'bg-amber-100 text-amber-950 hover:bg-amber-200',
+          s.vague && 'border-b-2 border-dotted border-slate-500',
+          s.keys.includes(activeKey) && 'ring-2 ring-brand',
+          s.keys.length > 0 && 'cursor-pointer',
+        );
+        const label = s.keys.length ? `${s.keys.map((k) => FIELD_LABELS[k]).join(', ')}${s.vague ? ` (vague: ${s.vague})` : ''}` : `Vague word: ${s.vague}`;
+        return s.keys.length ? (
+          <span key={i} role="button" tabIndex={0} title={label} aria-label={label} className={cls}
+            onClick={() => onSelect(next(s.keys))}
+            onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && (e.preventDefault(), onSelect(next(s.keys)))}>{s.text}</span>
+        ) : <span key={i} title={label} className={cls}>{s.text}</span>;
+      })}
+    </p>
+  );
+}
+
+export function RequestViewer({ text, messages, fields, vagueSpans = [], vagueSpansByMsg = {}, activeKey, onSelect, createdAt }) {
+  const list = messages?.length ? messages : [{ id: 'm1', order: 0, sender: 'Client', role: 'client', sentAt: null, kind: 'request', text }];
+  const active = fields.find((f) => f.key === activeKey);
   return (
     <Card id="request-card" title="Original Client Request" subtitle={createdAt ? `Created ${new Date(createdAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}` : 'Select a highlight to see its linked field'}>
       <div className="mb-3 flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted" aria-label="Highlight legend">
@@ -79,25 +164,22 @@ export function RequestViewer({ text, fields, vagueSpans, activeKey, onSelect, c
         <span className="flex items-center gap-1.5"><span className="h-2.5 w-4 rounded-sm bg-amber-200" /> Unclear</span>
         <span className="flex items-center gap-1.5"><span className="h-2.5 w-4 rounded-sm border-b-2 border-dotted border-slate-400" /> Vague word</span>
       </div>
-      <p className="whitespace-pre-wrap break-words rounded-lg border border-line bg-page p-4 font-mono text-[13px] leading-7 text-slate-700">
-        {segs.map((s, i) => {
-          if (!s.status && !s.vague) return <span key={i}>{s.text}</span>;
-          const cls = cx(
-            'rounded-[3px] px-0.5 transition-colors duration-150',
-            s.status === 'confirmed' && 'bg-emerald-100 text-emerald-950 hover:bg-emerald-200',
-            s.status === 'unclear' && 'bg-amber-100 text-amber-950 hover:bg-amber-200',
-            s.vague && 'border-b-2 border-dotted border-slate-500',
-            s.keys.includes(activeKey) && 'ring-2 ring-brand',
-            s.keys.length > 0 && 'cursor-pointer',
-          );
-          const label = s.keys.length ? `${s.keys.map((k) => FIELD_LABELS[k]).join(', ')}${s.vague ? ` (vague: ${s.vague})` : ''}` : `Vague word: ${s.vague}`;
-          return s.keys.length ? (
-            <span key={i} role="button" tabIndex={0} title={label} aria-label={label} className={cls}
-              onClick={() => onSelect(next(s.keys))}
-              onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && (e.preventDefault(), onSelect(next(s.keys)))}>{s.text}</span>
-          ) : <span key={i} title={label} className={cls}>{s.text}</span>;
-        })}
-      </p>
+      <div className="space-y-3">
+        {list.map((m) => (
+          <div key={m.id} id={`msg-${m.id}`} className="scroll-mt-24 space-y-1.5">
+            {list.length > 1 && (
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="flex items-center gap-1.5">
+                  <span className="font-semibold text-ink">{m.sender || 'Client'}</span>
+                  <span className={cx('rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase', m.role === 'me' ? 'bg-soft text-muted' : 'bg-brand-tint text-brand')}>{m.role === 'me' ? 'Me' : 'Client'}</span>
+                </div>
+                {m.sentAt && <span className="text-faint">{m.sentAt}</span>}
+              </div>
+            )}
+            <MessageBody message={m} fields={fields} vagueSpans={vagueSpansByMsg[m.id] || (list.length === 1 ? vagueSpans : [])} activeKey={activeKey} onSelect={onSelect} />
+          </div>
+        ))}
+      </div>
       {active && (
         <div className="mt-3 animate-fadeUp rounded-lg border border-indigo-100 bg-brand-tint/60 p-3">
           <div className="flex items-center justify-between gap-2">
@@ -127,7 +209,7 @@ export function AnalysisOverview({ fields }) {
 }
 
 /* ---------- brief fields ---------- */
-export function BriefFieldCard({ field, pulse, active, onSelectQuote, onChange }) {
+export function BriefFieldCard({ field, messages = [], pulse, active, onSelectQuote, onChange }) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState({ value: field.value, status: field.status });
   const [fieldError, setFieldError] = useState('');
@@ -136,7 +218,10 @@ export function BriefFieldCard({ field, pulse, active, onSelectQuote, onChange }
   const long = field.value.length > 170;
   const show = field.value || 'To be confirmed';
   const edited = field.status !== field.aiStatus || field.value !== field.aiValue;
-  const addedByUser = !!field.value && !field.quote;
+  const evs = field.evidence?.length ? field.evidence : field.quote ? [{ messageId: messages[0]?.id || 'm1', quote: field.quote }] : [];
+  const addedByUser = !!field.value && evs.length === 0;
+  const msgMap = useMemo(() => Object.fromEntries(messages.map((m) => [m.id, m])), [messages]);
+  const hasHistory = Array.isArray(field.history) && field.history.length > 0;
 
   const saveEdit = () => {
     const trimmed = draft.value.trim();
@@ -157,6 +242,7 @@ export function BriefFieldCard({ field, pulse, active, onSelectQuote, onChange }
         <div className="flex min-w-0 flex-wrap items-center gap-2">
           <h3 className="text-sm font-semibold">{FIELD_LABELS[field.key]}</h3>
           <StatusBadge status={field.status} />
+          {hasHistory && <span className="rounded-full border border-indigo-100 bg-brand-tint px-2 py-0.5 text-[11px] font-semibold text-brand">Updated</span>}
           {edited && <span className="rounded-full bg-brand-tint px-2 py-0.5 text-[11px] font-semibold text-brand">Edited</span>}
           {addedByUser && <span className="rounded-full border border-indigo-100 bg-brand-tint px-2 py-0.5 text-[11px] font-medium text-brand">Added by you</span>}
         </div>
@@ -189,14 +275,29 @@ export function BriefFieldCard({ field, pulse, active, onSelectQuote, onChange }
         <>
           <p className={cx('mt-2 text-sm leading-relaxed', !field.value ? 'text-faint' : 'text-slate-700', long && !open && 'line-clamp-3')}>{show}</p>
           {long && <button className="mt-1 flex items-center gap-1 text-xs font-semibold text-brand" onClick={() => setOpen(!open)}>{open ? <>Show less <ChevronUp className="h-3 w-3" /></> : <>Show more <ChevronDown className="h-3 w-3" /></>}</button>}
+          {hasHistory && field.history.map((h, idx) => {
+            const hm = h.evidence?.[0] ? msgMap[h.evidence[0].messageId] : null;
+            return (
+              <p key={idx} className="mt-1.5 text-xs text-muted">
+                Earlier: {h.value}{hm?.sentAt ? ` (${hm.sentAt})` : ''}
+              </p>
+            );
+          })}
         </>
       )}
 
-      {(field.quote || field.vagueTerms?.length > 0) && !editing && (
+      {(evs.length > 0 || field.vagueTerms?.length > 0) && !editing && (
         <div className="mt-3 flex flex-wrap items-center gap-2">
-          {field.quote && (
-            <button onClick={onSelectQuote} title="Show in the original request" className={cx('max-w-full truncate rounded-md border px-2 py-1 text-left font-mono text-[11.5px] hover:bg-soft', active ? 'border-brand bg-brand-tint text-brand' : 'border-line bg-page text-slate-600')}>“{field.quote}”</button>
-          )}
+          {evs.map((ev, idx) => {
+            const m = msgMap[ev.messageId];
+            const attr = m ? `${m.sender || 'Client'}${m.sentAt ? `, ${m.sentAt}` : ''}` : 'Client';
+            return (
+              <button key={`${ev.messageId}-${idx}`} onClick={() => onSelectQuote(ev.messageId)} title="Show in the original request"
+                className={cx('max-w-full truncate rounded-md border px-2 py-1 text-left font-mono text-[11.5px] hover:bg-soft', active ? 'border-brand bg-brand-tint text-brand' : 'border-line bg-page text-slate-600')}>
+                <span className="font-sans font-semibold">{attr}:</span> “{ev.quote}”
+              </button>
+            );
+          })}
           {field.vagueTerms?.map((t) => <span key={t} className="rounded-full border border-amber-200 bg-warn-tint px-2 py-0.5 text-[11px] font-medium text-warn-ink">vague: {t}</span>)}
         </div>
       )}

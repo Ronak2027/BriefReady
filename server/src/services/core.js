@@ -126,31 +126,138 @@ export function applyStatusRules(field) {
 
 /** Takes validated model output, enforces our rules, returns verified fields. */
 export function verifyFields(text, modelFields, vagueSpans) {
+  return verifyThreadFields(
+    [{ id: 'm1', order: 0, sender: 'Client', role: 'client', sentAt: null, kind: 'request', text }],
+    modelFields.map((f) => ({
+      ...f,
+      evidence: f.evidence || (f.quote ? [{ messageId: 'm1', quote: f.quote }] : []),
+      history: f.history || [],
+    })),
+    { m1: vagueSpans || [] },
+  );
+}
+
+function verifyEvidenceList(rawEvidence, msgMap) {
+  const seen = new Set();
+  const out = [];
+  for (const ev of rawEvidence || []) {
+    if (!ev || !ev.messageId || !ev.quote) continue;
+    const msg = msgMap.get(ev.messageId);
+    if (!msg || msg.role !== 'client') continue; // only client messages can be evidence
+    const hit = verifyQuote(msg.text, ev.quote);
+    if (!hit) continue;
+    const dedupeKey = `${msg.id}:${hit.start}:${hit.end}`;
+    if (seen.has(dedupeKey)) continue;
+    seen.add(dedupeKey);
+    out.push({ messageId: msg.id, quote: hit.exact, start: hit.start, end: hit.end });
+    if (out.length >= 5) break;
+  }
+  return out;
+}
+
+const maxMessageOrder = (evList, msgMap) =>
+  evList.length ? Math.max(...evList.map((e) => msgMap.get(e.messageId)?.order ?? -1)) : -1;
+
+export function verifyThreadFields(messages, modelFields, vagueSpansByMsg = {}) {
+  const msgMap = new Map((messages || []).map((m) => [m.id, m]));
+
   return FIELD_KEYS.map((key) => {
     const f = modelFields.find((x) => x.key === key);
-    const base = { key, vagueTerms: [], demoted: false, edited: false };
+    const base = { key, vagueTerms: [], demoted: false, edited: false, evidence: [], history: [] };
     if (!f || f.status === 'missing') {
       return { ...base, status: 'missing', value: '', quote: null, aiStatus: 'missing', aiValue: '' };
     }
-    const hit = verifyQuote(text, f.quote);
-    if (!hit) {
+
+    const rawEvidence = f.evidence?.length ? f.evidence : f.quote ? [{ messageId: messages[0]?.id, quote: f.quote }] : [];
+    let evidence = verifyEvidenceList(rawEvidence, msgMap);
+
+    let history = [];
+    for (const h of f.history || []) {
+      if (!h || !h.value?.trim()) continue;
+      const hEv = verifyEvidenceList(h.evidence, msgMap);
+      if (!hEv.length) continue;
+      const hRuled = applyStatusRules({ key, status: h.status || 'confirmed', value: h.value, quote: hEv[0].quote });
+      history.push({ value: h.value, status: hRuled.status, evidence: hEv });
+    }
+
+    // Enforce latest client message wins in code
+    if (history.length > 0) {
+      history.sort((a, b) => maxMessageOrder(b.evidence, msgMap) - maxMessageOrder(a.evidence, msgMap));
+      const topHistOrder = maxMessageOrder(history[0].evidence, msgMap);
+      const curOrder = maxMessageOrder(evidence, msgMap);
+      if (topHistOrder > curOrder) {
+        const latest = history.shift();
+        if (evidence.length && f.value?.trim()) {
+          history.unshift({ value: f.value, status: f.status, evidence });
+        }
+        evidence = latest.evidence;
+        f.value = latest.value;
+        f.status = latest.status;
+      }
+    }
+
+    if (!evidence.length) {
       return { ...base, status: 'missing', value: '', quote: null, demoted: true, aiStatus: 'missing', aiValue: '' };
     }
-    const vague = new Set((f.vagueTerms || []).map((t) => t.toLowerCase()).filter((t) => hit.exact.toLowerCase().includes(t)));
-    for (const s of vagueSpans) if (s.start >= hit.start && s.end <= hit.end) vague.add(s.term);
+
+    const vague = new Set();
+    for (const ev of evidence) {
+      const lowerExact = ev.quote.toLowerCase();
+      for (const t of f.vagueTerms || []) {
+        if (lowerExact.includes(String(t).toLowerCase())) vague.add(String(t).toLowerCase());
+      }
+      for (const s of vagueSpansByMsg[ev.messageId] || []) {
+        if (s.start >= ev.start && s.end <= ev.end) vague.add(s.term);
+      }
+    }
+
+    const primary = evidence[0];
     const ruled = applyStatusRules({
       ...base,
       status: f.status,
       value: f.value,
-      quote: hit.exact,
-      start: hit.start,
-      end: hit.end,
+      quote: primary.quote,
+      start: primary.start,
+      end: primary.end,
+      evidence,
+      history,
       vagueTerms: [...vague],
       aiStatus: f.status,
       aiValue: f.value,
     });
-    return { ...ruled, aiStatus: ruled.status };
+    return { ...ruled, aiStatus: ruled.status, aiValue: ruled.value };
   });
+}
+
+export function normaliseBrief(brief) {
+  const o = brief?.toObject ? brief.toObject() : { ...brief };
+  const messages =
+    Array.isArray(o.messages) && o.messages.length > 0
+      ? o.messages
+      : [{ id: 'm1', order: 0, sender: 'Client', role: 'client', sentAt: null, kind: 'request', text: o.requestText || '' }];
+
+  const fields = (o.fields || []).map((f) => {
+    const trimmed = (f.value || '').trim();
+    let status = f.status;
+    let value = f.value || '';
+    if (status === 'missing' && trimmed) {
+      status = 'unclear';
+      value = trimmed;
+    } else if (status === 'confirmed' && !trimmed) {
+      status = 'missing';
+      value = '';
+    }
+    const evidence =
+      Array.isArray(f.evidence) && f.evidence.length > 0
+        ? f.evidence
+        : f.quote && status !== 'missing'
+          ? [{ messageId: messages[0].id, quote: f.quote, start: f.start ?? 0, end: f.end ?? 0 }]
+          : [];
+    const history = Array.isArray(f.history) ? f.history : [];
+    return { ...f, status, value, evidence, history };
+  });
+
+  return { ...o, messages, fields, counts: countStatuses(fields) };
 }
 
 /* ---------- risk ranking ---------- */
@@ -195,7 +302,7 @@ export function buildBriefTitle(text, fields, maxLen = 60) {
       .map((l) => l.trim())
       .filter((l) => l && !/^(from|date|to|cc|bcc|sent|subject)\s*:/i.test(l));
     let joined = lines.join(' ').replace(/\s+/g, ' ').trim();
-    joined = joined.replace(/^(?:(?:hi|hello|hey|dear(?:\s+team|\s+all)?|good\s+(?:morning|afternoon|evening))[\s,!.]*)+/i, '').trim();
+    joined = joined.replace(/^(?:(?:hi|hello|hey|dear(?:\s+team|\s+all)?|good\s+(?:morning|afternoon|evening))\b[\s,!.:]*)+/i, '').trim();
     const sentMatch = joined.match(/^(.+?[.!?])(?:\s|$)/);
     candidate = sentMatch ? sentMatch[1].trim() : joined;
   }

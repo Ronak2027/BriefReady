@@ -12,7 +12,8 @@ const validPayload = JSON.stringify({
     key,
     status: key === 'deliverable' ? 'confirmed' : 'missing',
     value: key === 'deliverable' ? 'Website' : '',
-    quote: key === 'deliverable' ? 'Build a website' : '',
+    evidence: key === 'deliverable' ? [{ messageId: 'm1', quote: 'Build a website' }] : [],
+    history: [],
     vagueTerms: [],
   })),
   questions: FIELD_KEYS.filter((k) => k !== 'deliverable').map((key) => ({

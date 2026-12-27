@@ -14,14 +14,29 @@ r.post(
   optionalAuth,
   wrap(async (req, res) => {
     const settings = await getSettings();
+    const maxMessages = settings.maxMessages || 20;
+    const messageSchema = z.object({
+      id: z.string().trim().min(1).max(20).optional(),
+      sender: z.string().trim().max(80).default('Client'),
+      role: z.enum(['client', 'me', 'unknown']).default('client'),
+      sentAt: z.string().max(80).nullable().optional(),
+      kind: z.enum(['request', 'reply']).optional(),
+      text: z.string().trim().min(1).max(settings.maxChars),
+    });
     const d = parse(
       z.object({
         text: z.string().trim().min(1, 'Paste a client request first.').max(settings.maxChars, `Keep the request under ${settings.maxChars} characters.`),
+        messages: z.array(messageSchema).min(1).max(maxMessages, `Keep threads to at most ${maxMessages} messages.`).optional(),
         title: z.string().trim().max(120).optional(),
         save: z.boolean().optional(),
       }),
       req.body,
     );
+    const totalChars = d.messages ? d.messages.reduce((n, m) => n + m.text.length, 0) : d.text.length;
+    if (totalChars > settings.maxChars) {
+      throw new AppError(400, 'VALIDATION', `Keep the request under ${settings.maxChars} characters.`);
+    }
+    const requestText = d.messages ? d.messages.map((m) => m.text).join('\n\n') : d.text;
     const user = req.user;
     const ipHash = hashIp(clientIp(req));
     const started = Date.now();
@@ -38,32 +53,36 @@ r.post(
       useIpHourly ? { ipHash, result: 'ok', createdAt: { $gte: since } } : { userId: user._id, result: 'ok', createdAt: { $gte: since } },
     );
     if (used >= limit) {
-      await AnalysisLog.create({ userId: user?._id ?? null, ipHash, result: 'blocked', errorCode: 'RATE_LIMITED', inputLength: d.text.length, model: MODEL });
+      await AnalysisLog.create({ userId: user?._id ?? null, ipHash, result: 'blocked', errorCode: 'RATE_LIMITED', inputLength: requestText.length, model: MODEL });
       throw new AppError(429, 'RATE_LIMITED', user && !user.isDemo ? "You have used today's analyses." : `You can analyze up to ${limit} requests per hour from this network.`);
     }
 
     let result;
     try {
-      result = await analyzeText(d.text);
+      result = await analyzeText(d.messages ? { text: requestText, messages: d.messages } : requestText);
     } catch (e) {
       if (!disconnected) {
-        await AnalysisLog.create({ userId: user?._id ?? null, ipHash, result: 'error', errorCode: e.code || 'INTERNAL', latencyMs: Date.now() - started, inputLength: d.text.length, model: MODEL });
+        await AnalysisLog.create({ userId: user?._id ?? null, ipHash, result: 'error', errorCode: e.code || 'INTERNAL', latencyMs: Date.now() - started, inputLength: requestText.length, model: MODEL });
       }
       throw e;
     }
 
-    if (disconnected) return;
+    if (disconnected) {
+      // Fix B: log cancelled requests that already consumed Gemini quota so they count toward the limit, without saving the brief
+      await AnalysisLog.create({ userId: user?._id ?? null, ipHash, result: 'ok', latencyMs: Date.now() - started, inputLength: requestText.length, model: MODEL, saved: false });
+      return;
+    }
 
     const empty = isEmptyBrief(result.fields);
-    const title = d.title || buildBriefTitle(d.text, result.fields);
+    const title = d.title || buildBriefTitle(requestText, result.fields);
     let briefId = null;
     const save = !!user && d.save !== false && !empty;
     if (save) {
-      const brief = await Brief.create({ userId: user._id, title, requestText: d.text, ...result });
+      const brief = await Brief.create({ userId: user._id, title, requestText, ...result });
       briefId = brief._id;
     }
-    await AnalysisLog.create({ userId: user?._id ?? null, ipHash, result: 'ok', latencyMs: Date.now() - started, inputLength: d.text.length, model: MODEL, saved: save });
-    res.json({ result: { ...result, title, empty, requestText: d.text }, briefId, remaining: Math.max(0, limit - used - 1), limit });
+    await AnalysisLog.create({ userId: user?._id ?? null, ipHash, result: 'ok', latencyMs: Date.now() - started, inputLength: requestText.length, model: MODEL, saved: save });
+    res.json({ result: { ...result, title, empty, requestText }, briefId, remaining: Math.max(0, limit - used - 1), limit });
   }),
 );
 
