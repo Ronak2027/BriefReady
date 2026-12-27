@@ -5,7 +5,7 @@ import { Brief, AnalysisLog } from '../models/index.js';
 import { AppError, parse, wrap, hashIp, clientIp } from '../utils/index.js';
 import { requireAuth } from '../middleware/index.js';
 import { FIELD_KEYS, STATUSES } from '../config/index.js';
-import { appendReplyMessages, countStatuses, getLexicon, getSettings, mergeReply, normaliseBrief } from '../services/core.js';
+import { appendReplyMessages, countStatuses, getActiveQuestions, getLexicon, getSettings, mergeReply, normaliseBrief } from '../services/core.js';
 import { analyzeText } from '../services/analysis.js';
 import { MODEL } from '../services/gemini.js';
 
@@ -165,10 +165,11 @@ r.patch(
       if (nextStatus === 'missing' && nextValue) {
         throw new AppError(400, 'VALIDATION_ERROR', 'Missing fields cannot have a value.');
       }
+      const changed = nextStatus !== f.status || nextValue !== f.value;
       if (e.status) f.status = e.status;
       if (e.value !== undefined) f.value = nextValue;
       f.edited = f.status !== f.aiStatus || f.value !== f.aiValue;
-      f.pendingClientUpdate = null;
+      if (changed) f.pendingClientUpdate = null;
     }
     for (const e of d.questions || []) {
       const qn = b.questions.find((x) => x.key === e.key);
@@ -187,16 +188,25 @@ r.post(
   wrap(async (req, res) => {
     const settings = await getSettings();
     const maxMessages = settings.maxMessages || 20;
+    const replyMsgSchema = z.object({
+      sender: z.string().trim().max(80).default('Client'),
+      role: z.enum(['client', 'me', 'unknown']).default('client'),
+      sentAt: z.string().max(80).nullable().optional(),
+      text: z.string().trim().min(1).max(settings.maxChars),
+    });
     const d = parse(
-      z.object({
-        replyText: z.string().trim().min(1, 'Paste the client reply first.').max(settings.maxChars, `Keep the reply under ${settings.maxChars} characters.`),
-      }),
+      z
+        .object({
+          replyText: z.string().trim().min(1, 'Paste the client reply first.').max(settings.maxChars, `Keep the reply under ${settings.maxChars} characters.`).optional(),
+          replyMessages: z.array(replyMsgSchema).min(1).max(maxMessages).optional(),
+        })
+        .refine((v) => Boolean(v.replyText || v.replyMessages?.length), { message: 'Paste the client reply first.', path: ['replyText'] }),
       req.body,
     );
 
     const b = await findOwn(req);
     const prev = normaliseBrief(b);
-    const appended = appendReplyMessages(prev.messages, d.replyText);
+    const appended = appendReplyMessages(prev.messages, d.replyMessages || d.replyText);
     if (appended.duplicate) {
       throw new AppError(400, 'DUPLICATE_REPLY', 'This reply has already been added.');
     }
@@ -223,15 +233,16 @@ r.post(
 
     const started = Date.now();
     const requestText = appended.messages.map((m) => m.text).join('\n\n');
+    const replyLen = d.replyText ? d.replyText.length : d.replyMessages.reduce((n, m) => n + m.text.length, 0);
     let result;
     try {
-      result = await analyzeText({ text: requestText, messages: appended.messages, openQuestions: prev.questions });
+      result = await analyzeText({ text: requestText, messages: appended.messages, openQuestions: getActiveQuestions(prev.questions, prev.fields) });
     } catch (e) {
-      await AnalysisLog.create({ userId: user._id, ipHash, result: 'error', errorCode: e.code || 'INTERNAL', latencyMs: Date.now() - started, inputLength: d.replyText.length, model: MODEL });
+      await AnalysisLog.create({ userId: user._id, ipHash, result: 'error', errorCode: e.code || 'INTERNAL', latencyMs: Date.now() - started, inputLength: replyLen, model: MODEL });
       throw e;
     }
 
-    const merged = mergeReply(prev, result, appended.addedIds);
+    const merged = mergeReply(prev, result, appended.addedIds, settings);
     b.lastSnapshot = {
       messages: prev.messages,
       requestText: b.requestText,
@@ -250,7 +261,7 @@ r.post(
     b.counts = merged.counts;
     await b.save();
 
-    await AnalysisLog.create({ userId: user._id, ipHash, result: 'ok', latencyMs: Date.now() - started, inputLength: d.replyText.length, model: MODEL, saved: true });
+    await AnalysisLog.create({ userId: user._id, ipHash, result: 'ok', latencyMs: Date.now() - started, inputLength: replyLen, model: MODEL, saved: true });
     res.json({ brief: serialize(b), summary: merged.summary });
   }),
 );

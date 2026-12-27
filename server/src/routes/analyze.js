@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { Brief, AnalysisLog } from '../models/index.js';
 import { AppError, parse, wrap, hashIp, clientIp } from '../utils/index.js';
 import { optionalAuth } from '../middleware/index.js';
-import { getSettings, buildBriefTitle, isEmptyBrief, appendReplyMessages, mergeReply, verifyThreadFields, scanVague, getLexicon } from '../services/core.js';
+import { getSettings, buildBriefTitle, isEmptyBrief, appendReplyMessages, mergeReply, verifyThreadFields, scanVague, getLexicon, getActiveQuestions } from '../services/core.js';
 import { FIELD_KEYS, STATUSES } from '../config/index.js';
 import { analyzeText } from '../services/analysis.js';
 import { MODEL } from '../services/gemini.js';
@@ -123,17 +123,27 @@ r.post(
       edited: z.boolean().optional(),
       aiStatus: z.enum(STATUSES).optional(),
       aiValue: z.string().optional(),
+      pendingClientUpdate: z.any().nullable().optional(),
+    });
+    const replyMsgSchema = z.object({
+      sender: z.string().trim().max(80).default('Client'),
+      role: z.enum(['client', 'me', 'unknown']).default('client'),
+      sentAt: z.string().max(80).nullable().optional(),
+      text: z.string().trim().min(1).max(settings.maxChars),
     });
     const d = parse(
-      z.object({
-        replyText: z.string().trim().min(1, 'Paste the client reply first.').max(settings.maxChars),
-        brief: z.object({
-          messages: z.array(msgSchema).min(1).max(maxMessages),
-          fields: z.array(fieldSchema).length(8),
-          questions: z.array(z.object({ key: z.enum(FIELD_KEYS), text: z.string().min(1).max(500), resolved: z.boolean().optional(), reason: z.string().optional(), score: z.number().optional(), risk: z.string().optional() })).default([]),
-          answeredQuestions: z.array(z.object({ key: z.enum(FIELD_KEYS), text: z.string(), answer: z.string(), messageId: z.string().nullable().optional() })).default([]),
-        }),
-      }),
+      z
+        .object({
+          replyText: z.string().trim().min(1, 'Paste the client reply first.').max(settings.maxChars).optional(),
+          replyMessages: z.array(replyMsgSchema).min(1).max(maxMessages).optional(),
+          brief: z.object({
+            messages: z.array(msgSchema).min(1).max(maxMessages),
+            fields: z.array(fieldSchema).length(8),
+            questions: z.array(z.object({ key: z.enum(FIELD_KEYS), text: z.string().min(1).max(500), resolved: z.boolean().optional(), reason: z.string().optional(), score: z.number().optional(), risk: z.string().optional() })).default([]),
+            answeredQuestions: z.array(z.object({ key: z.enum(FIELD_KEYS), text: z.string(), answer: z.string(), messageId: z.string().nullable().optional() })).default([]),
+          }),
+        })
+        .refine((v) => Boolean(v.replyText || v.replyMessages?.length), { message: 'Paste the client reply first.', path: ['replyText'] }),
       req.body,
     );
 
@@ -147,7 +157,7 @@ r.post(
       text: m.text,
     }));
 
-    const appended = appendReplyMessages(serverMsgs, d.replyText);
+    const appended = appendReplyMessages(serverMsgs, d.replyMessages || d.replyText);
     if (appended.duplicate) {
       throw new AppError(400, 'DUPLICATE_REPLY', 'This reply has already been added.');
     }
@@ -168,8 +178,9 @@ r.post(
     const used = await AnalysisLog.countDocuments(
       useIpHourly ? { ipHash, result: 'ok', createdAt: { $gte: since } } : { userId: user._id, result: 'ok', createdAt: { $gte: since } },
     );
+    const replyLen = d.replyText ? d.replyText.length : d.replyMessages.reduce((n, m) => n + m.text.length, 0);
     if (used >= limit) {
-      await AnalysisLog.create({ userId: user?._id ?? null, ipHash, result: 'blocked', errorCode: 'RATE_LIMITED', inputLength: d.replyText.length, model: MODEL });
+      await AnalysisLog.create({ userId: user?._id ?? null, ipHash, result: 'blocked', errorCode: 'RATE_LIMITED', inputLength: replyLen, model: MODEL });
       throw new AppError(429, 'RATE_LIMITED', `You can analyze up to ${limit} requests per hour from this network.`);
     }
 
@@ -178,21 +189,23 @@ r.post(
     const prevSpans = Object.fromEntries(serverMsgs.map((m) => [m.id, scanVague(m.text, lexicon)]));
     const verifiedPrevFields = verifyThreadFields(serverMsgs, d.brief.fields, prevSpans).map((vf) => {
       const orig = d.brief.fields.find((x) => x.key === vf.key);
-      return orig?.edited ? { ...vf, value: orig.value, status: orig.status, edited: true, aiStatus: vf.status, aiValue: vf.value } : vf;
+      return orig?.edited
+        ? { ...vf, value: orig.value, status: orig.status, edited: true, aiStatus: vf.status, aiValue: vf.value, pendingClientUpdate: orig.pendingClientUpdate ?? null }
+        : { ...vf, pendingClientUpdate: orig?.pendingClientUpdate ?? null };
     });
     const prevBrief = { ...d.brief, messages: serverMsgs, fields: verifiedPrevFields, vagueSpansByMsg: prevSpans };
 
     const requestText = appended.messages.map((m) => m.text).join('\n\n');
     let result;
     try {
-      result = await analyzeText({ text: requestText, messages: appended.messages, openQuestions: prevBrief.questions });
+      result = await analyzeText({ text: requestText, messages: appended.messages, openQuestions: getActiveQuestions(prevBrief.questions, prevBrief.fields) });
     } catch (e) {
-      await AnalysisLog.create({ userId: user?._id ?? null, ipHash, result: 'error', errorCode: e.code || 'INTERNAL', latencyMs: Date.now() - started, inputLength: d.replyText.length, model: MODEL });
+      await AnalysisLog.create({ userId: user?._id ?? null, ipHash, result: 'error', errorCode: e.code || 'INTERNAL', latencyMs: Date.now() - started, inputLength: replyLen, model: MODEL });
       throw e;
     }
 
-    const merged = mergeReply(prevBrief, result, appended.addedIds);
-    await AnalysisLog.create({ userId: user?._id ?? null, ipHash, result: 'ok', latencyMs: Date.now() - started, inputLength: d.replyText.length, model: MODEL, saved: false });
+    const merged = mergeReply(prevBrief, result, appended.addedIds, settings);
+    await AnalysisLog.create({ userId: user?._id ?? null, ipHash, result: 'ok', latencyMs: Date.now() - started, inputLength: replyLen, model: MODEL, saved: false });
     res.json({ result: { ...merged, requestText }, summary: merged.summary, remaining: Math.max(0, limit - used - 1), limit });
   }),
 );

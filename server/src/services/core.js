@@ -221,7 +221,7 @@ function findConflictingDeadlineDate(messages, usedOrder, currentValue, currentQ
       if (!DEADLINE_CUE_RE.test(s)) continue;
       const d = extractCalendarDate(s);
       if (d && (!curDate || !datesEqual(curDate, d))) {
-        return { oldDate: curDate || currentValue || currentQuote, newDate: d };
+        return { oldDate: curDate || currentValue || currentQuote, newDate: d, messageId: m.id };
       }
     }
   }
@@ -294,12 +294,14 @@ export function verifyThreadFields(messages, modelFields, vagueSpansByMsg = {}) 
 
     // 3b: If deadline uses an older message while a later client message has a conflicting calendar date with deadline cues
     let conflictDates = null;
+    let conflictMessageId = null;
     if (key === 'deadline') {
       const usedOrder = maxMessageOrder(evidence, msgMap);
       const conflict = findConflictingDeadlineDate(messages, usedOrder, value, evidence[0].quote);
       if (conflict) {
         status = 'unclear';
         conflictDates = [conflict.oldDate, conflict.newDate];
+        conflictMessageId = conflict.messageId;
       }
     }
 
@@ -327,7 +329,7 @@ export function verifyThreadFields(messages, modelFields, vagueSpansByMsg = {}) 
       vagueTerms: [...vague],
       aiStatus: status,
       aiValue: value,
-      ...(conflictDates ? { conflictDates } : {}),
+      ...(conflictDates ? { conflictDates, conflictMessageId } : {}),
     });
     return { ...ruled, aiStatus: ruled.status, aiValue: ruled.value };
   });
@@ -376,14 +378,36 @@ export function normaliseBrief(brief, lexicon = null) {
   };
 }
 
-export function appendReplyMessages(existingMessages = [], replyText = '') {
+export const getActiveQuestions = (questions = [], fields = []) =>
+  questions.filter((q) => !q.resolved && fields.find((f) => f.key === q.key)?.status !== 'confirmed');
+
+export function appendReplyMessages(existingMessages = [], replyInput = '') {
   const norm = (s) => String(s || '').replace(/\s+/g, ' ').trim().toLowerCase();
   const existingSet = new Set(existingMessages.map((m) => norm(m.text)));
-  const parsed = parseThread(replyText);
-  const candidates =
-    parsed.length > 1
-      ? parsed
-      : [{ sender: 'Client', role: 'client', sentAt: null, kind: 'reply', text: String(replyText || '').trim() }];
+  const roleBySender = new Map();
+  for (const m of existingMessages) {
+    if (m.sender && m.role) roleBySender.set(m.sender.trim().toLowerCase(), m.role);
+  }
+
+  let candidates;
+  if (Array.isArray(replyInput)) {
+    candidates = replyInput.map((m) => ({
+      sender: m.sender || 'Client',
+      role: m.role || roleBySender.get(String(m.sender || '').trim().toLowerCase()) || 'client',
+      sentAt: m.sentAt ?? null,
+      kind: 'reply',
+      text: String(m.text || '').trim(),
+    }));
+  } else {
+    const parsed = parseThread(replyInput);
+    candidates =
+      parsed.length > 1
+        ? parsed.map((m) => ({
+            ...m,
+            role: roleBySender.get(String(m.sender || '').trim().toLowerCase()) || m.role || 'client',
+          }))
+        : [{ sender: 'Client', role: 'client', sentAt: null, kind: 'reply', text: String(replyInput || '').trim() }];
+  }
 
   const fresh = candidates.filter((m) => m.text && !existingSet.has(norm(m.text)));
   if (fresh.length === 0) {
@@ -408,7 +432,7 @@ export function appendReplyMessages(existingMessages = [], replyText = '') {
   };
 }
 
-export function mergeReply(previousBrief, newResult, addedIds = []) {
+export function mergeReply(previousBrief, newResult, addedIds = [], settings = DEFAULT_SETTINGS) {
   const addedSet = new Set(addedIds);
   const prevFields = previousBrief.fields || [];
   const nextFields = newResult.fields || [];
@@ -419,13 +443,14 @@ export function mergeReply(previousBrief, newResult, addedIds = []) {
 
   const fields = FIELD_KEYS.map((key) => {
     const prev = prevFields.find((f) => f.key === key) || {
-      key, status: 'missing', value: '', quote: null, evidence: [], history: [], vagueTerms: [], demoted: false, edited: false, aiStatus: 'missing', aiValue: '',
+      key, status: 'missing', value: '', quote: null, evidence: [], history: [], vagueTerms: [], demoted: false, edited: false, aiStatus: 'missing', aiValue: '', pendingClientUpdate: null,
     };
     const next = nextFields.find((f) => f.key === key);
     const touchedByReply =
       next &&
-      next.status !== 'missing' &&
-      (next.evidence || []).some((ev) => (addedSet.size ? addedSet.has(ev.messageId) : true));
+      (next.status !== 'missing' || !!next.conflictMessageId) &&
+      ((next.evidence || []).some((ev) => (addedSet.size ? addedSet.has(ev.messageId) : true)) ||
+        (next.conflictMessageId && addedSet.has(next.conflictMessageId)));
 
     if (!touchedByReply) {
       return prev;
@@ -444,7 +469,12 @@ export function mergeReply(previousBrief, newResult, addedIds = []) {
     }
 
     let history = Array.isArray(next.history) ? [...next.history] : [];
-    if (prev.status !== 'missing' && prev.value?.trim() && prev.value !== next.value && (prev.evidence || []).length > 0) {
+    const nextEvKeys = new Set((next.evidence || []).map((e) => `${e.messageId}:${e.start}:${e.end}`));
+    const prevEvStillPresent = (prev.evidence || []).some(
+      (e) => nextEvKeys.has(`${e.messageId}:${e.start}:${e.end}`) || (next.evidence || []).some((ne) => ne.quote === e.quote),
+    );
+    // Add to history only when old evidence is no longer in new evidence (replaced, not added to)
+    if (prev.status !== 'missing' && prev.value?.trim() && (prev.evidence || []).length > 0 && !prevEvStillPresent) {
       const alreadyInHist = history.some((h) => h.value === prev.value);
       if (!alreadyInHist) {
         history.push({ value: prev.value, status: prev.status, evidence: prev.evidence });
@@ -472,15 +502,28 @@ export function mergeReply(previousBrief, newResult, addedIds = []) {
     };
   });
 
+  const changedSet = new Set(changedKeys);
   const prevOpen = previousBrief.questions || [];
-  const prevAnswered = Array.isArray(previousBrief.answeredQuestions) ? [...previousBrief.answeredQuestions] : [];
-  const answeredKeys = new Set(prevAnswered.map((a) => a.key));
   const openMap = new Map(prevOpen.map((q) => [q.key, q]));
 
+  // Update or reopen existing answeredQuestions
+  let answeredQuestions = (Array.isArray(previousBrief.answeredQuestions) ? previousBrief.answeredQuestions : [])
+    .map((a) => {
+      const mf = fields.find((f) => f.key === a.key);
+      if (!mf || mf.status !== 'confirmed') return null; // became open again -> move back to open
+      if (changedSet.has(a.key)) {
+        return { ...a, answer: mf.evidence?.[0]?.quote || mf.value, messageId: mf.evidence?.[0]?.messageId || null };
+      }
+      return a;
+    })
+    .filter(Boolean);
+  const answeredKeys = new Set(answeredQuestions.map((a) => a.key));
+
+  // Add to answeredQuestions only if the client's reply settled it (not user-typed)
   for (const q of prevOpen) {
     const mf = fields.find((f) => f.key === q.key);
-    if (mf?.status === 'confirmed' && !answeredKeys.has(q.key)) {
-      prevAnswered.push({
+    if (mf?.status === 'confirmed' && changedSet.has(q.key) && !answeredKeys.has(q.key)) {
+      answeredQuestions.push({
         key: q.key,
         text: q.text,
         answer: mf.evidence?.[0]?.quote || mf.value,
@@ -491,7 +534,7 @@ export function mergeReply(previousBrief, newResult, addedIds = []) {
     }
   }
 
-  const ranked = rankQuestions(fields, newResult.questions || [], DEFAULT_SETTINGS, FIELD_LABELS);
+  const ranked = rankQuestions(fields, newResult.questions || [], settings, FIELD_LABELS);
   const questions = ranked.map((rq) => {
     const existing = openMap.get(rq.key);
     if (existing) {
@@ -505,14 +548,14 @@ export function mergeReply(previousBrief, newResult, addedIds = []) {
     messages: newResult.messages || previousBrief.messages || [],
     fields,
     questions,
-    answeredQuestions: prevAnswered,
+    answeredQuestions,
     vagueSpansByMsg: newResult.vagueSpansByMsg || previousBrief.vagueSpansByMsg || {},
     counts,
     model: newResult.model || previousBrief.model,
     summary: {
       settled,
       changed,
-      openQuestions: questions.length,
+      openQuestions: getActiveQuestions(questions, fields).length,
       allConfirmed: fields.every((f) => f.status === 'confirmed'),
       changedKeys,
     },

@@ -5,13 +5,13 @@ import { parseThread } from './thread.js';
 
 const escapePromptTags = (s) =>
   String(s || '')
-    .replace(/<\/\s*(client_request|message)\s*>/gi, '&lt;/$1&gt;')
-    .replace(/<\s*(client_request|message)(\b[^>]*)>/gi, '&lt;$1$2&gt;');
+    .replace(/<\/\s*(client_request|message|open_questions)\s*>/gi, '&lt;/$1&gt;')
+    .replace(/<\s*(client_request|message|open_questions)(\b[^>]*)>/gi, '&lt;$1$2&gt;');
 
 const unescapePromptTags = (s) =>
   String(s || '')
-    .replace(/&lt;\/(client_request|message)&gt;/gi, '</$1>')
-    .replace(/&lt;(client_request|message)([^&]*)&gt;/gi, '<$1$2>');
+    .replace(/&lt;\/(client_request|message|open_questions)&gt;/gi, '</$1>')
+    .replace(/&lt;(client_request|message|open_questions)([^&]*)&gt;/gi, '<$1$2>');
 
 const escAttr = (s) => String(s || '').replace(/"/g, "'").replace(/[<>]/g, '');
 

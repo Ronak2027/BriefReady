@@ -355,7 +355,7 @@ function QuestionCard({ q, rank, field, onChange }) {
   return (
     <li className={cx('rounded-lg border border-line p-4 transition-opacity', resolved && 'opacity-60')}>
       <div className="flex items-start gap-3">
-        <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-brand-tint text-[13px] font-bold text-brand">{rank}</span>
+        <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-brand-tint text-[13px] font-bold text-brand">{rank ?? '✓'}</span>
         <div className="min-w-0 flex-1">
           {editing ? (
             <div className="space-y-2">
@@ -382,6 +382,7 @@ function QuestionCard({ q, rank, field, onChange }) {
 
 export function QuestionsPanel({ questions, fields, onChange }) {
   const open = questions.filter((q) => !q.resolved && fields.find((f) => f.key === q.key)?.status !== 'confirmed');
+  let activeRank = 0;
   const copyAll = async () => {
     if (!open.length) return toast('No open questions to copy.');
     (await copyText(questionsMessage(open))) ? toast.success('Questions copied to clipboard') : toast.error('Could not copy');
@@ -389,7 +390,12 @@ export function QuestionsPanel({ questions, fields, onChange }) {
   return (
     <Card title="Questions to Ask Your Client" subtitle="Resolve the most important unknowns before starting the project." action={<Button size="sm" variant="secondary" icon={Copy} onClick={copyAll}>Copy All Questions</Button>}>
       {questions.length === 0 ? <p className="py-4 text-center text-sm text-muted">Nothing is open - every field is confirmed. No questions needed.</p> : (
-        <ol className="space-y-3">{questions.map((q, i) => <QuestionCard key={q.key} q={q} rank={i + 1} field={fields.find((f) => f.key === q.key)} onChange={(p) => onChange(q.key, p)} />)}</ol>
+        <ol className="space-y-3">{questions.map((q) => {
+          const field = fields.find((f) => f.key === q.key);
+          const isOpen = !q.resolved && field?.status !== 'confirmed';
+          const rank = isOpen ? ++activeRank : null;
+          return <QuestionCard key={q.key} q={q} rank={rank} field={field} onChange={(p) => onChange(q.key, p)} />;
+        })}</ol>
       )}
     </Card>
   );

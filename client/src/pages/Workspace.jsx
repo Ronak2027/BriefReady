@@ -114,6 +114,7 @@ function WorkspaceInner({ guest = false }) {
   const [data, setData] = useState(savedGuest?.data || null);
   const [replyDraft, setReplyDraft] = useState(savedGuest?.replyDraft || '');
   const [replySummary, setReplySummary] = useState(savedGuest?.replySummary || null);
+  const [replyReviewMessages, setReplyReviewMessages] = useState(null);
   const [replyLoading, setReplyLoading] = useState(false);
   const [undoing, setUndoing] = useState(false);
   const [replyError, setReplyError] = useState('');
@@ -226,7 +227,20 @@ function WorkspaceInner({ guest = false }) {
 
   /* edits */
   const patchField = (key, p) => {
-    setData((d) => ({ ...d, fields: d.fields.map((f) => (f.key === key ? { ...f, ...p } : f)) }));
+    setData((d) => ({
+      ...d,
+      fields: d.fields.map((f) => {
+        if (f.key !== key) return f;
+        const nextStatus = p.status ?? f.status;
+        const nextValue = p.value !== undefined ? p.value : f.value;
+        return {
+          ...f,
+          ...p,
+          edited: nextStatus !== f.aiStatus || nextValue !== f.aiValue,
+          pendingClientUpdate: null,
+        };
+      }),
+    }));
     setDirty(true);
   };
   const patchQuestion = (key, p) => {
@@ -247,7 +261,7 @@ function WorkspaceInner({ guest = false }) {
   /* persistence */
   const persist = useCallback(async (silent) => {
     const d = dataRef.current;
-    if (!d?.id || !signedIn) return;
+    if (!d?.id || !signedIn) return true;
     setSaving(true);
     try {
       const { brief } = await api.patchBrief(d.id, {
@@ -258,7 +272,11 @@ function WorkspaceInner({ guest = false }) {
       setDirty(false);
       setData((cur) => ({ ...cur, title: brief.title }));
       if (!silent) toast.success('Brief saved');
-    } catch (e) { toast.error(errMsg(e, 'Could not save changes.')); } finally { setSaving(false); }
+      return true;
+    } catch (e) {
+      toast.error(errMsg(e, 'Could not save changes.'));
+      return false;
+    } finally { setSaving(false); }
   }, [signedIn]);
   useEffect(() => {
     if (!dirty || !signedIn || !data?.id) return;
@@ -283,22 +301,32 @@ function WorkspaceInner({ guest = false }) {
   const copyBrief = async () => { (await copyText(briefToText(data.title, data.fields, data.questions, data.messages))) ? toast.success('Brief copied to clipboard') : toast.error('Could not copy'); };
   const reset = () => { if (guest) { clearGuestState(); setData(null); setReviewMessages([]); setReplyDraft(''); setReplySummary(null); setReplyError(''); setPhase('input'); setDirty(false); setInputError(''); } else nav('/workspace/new'); };
 
-  const submitReply = async () => {
-    if (replyLoading || !replyDraft.trim() || !data) return;
+  const runReply = async (reviewedMsgs = null) => {
+    if (replyLoading || !data) return;
+    if (!reviewedMsgs && !replyDraft.trim()) return;
     setReplyError('');
+    if (signedIn && data.id && dirty) {
+      const ok = await persist(true);
+      if (!ok) {
+        setReplyError('Could not save your pending edits. Please save before updating with a reply.');
+        return;
+      }
+    }
     setReplyLoading(true);
+    const body = reviewedMsgs?.length ? { replyMessages: reviewedMsgs } : { replyText: replyDraft };
     try {
       if (signedIn && data.id) {
-        const r = await api.replyBrief(data.id, { replyText: replyDraft });
+        const r = await api.replyBrief(data.id, body);
         setData(r.brief);
         setText(r.brief.requestText);
         setReplySummary(r.summary);
         setReplyDraft('');
+        setReplyReviewMessages(null);
         setDirty(false);
         toast.success('Brief updated from reply');
       } else {
         const r = await api.replyGuest({
-          replyText: replyDraft,
+          ...body,
           brief: {
             messages: data.messages || [{ id: 'm1', sender: 'Client', role: 'client', text: data.requestText }],
             fields: data.fields,
@@ -323,6 +351,7 @@ function WorkspaceInner({ guest = false }) {
         setLimitNote(guest ? r.remaining : null);
         setReplySummary(r.summary);
         setReplyDraft('');
+        setReplyReviewMessages(null);
         toast.success('Brief updated from reply');
       }
     } catch (e) {
@@ -331,6 +360,22 @@ function WorkspaceInner({ guest = false }) {
     } finally {
       setReplyLoading(false);
     }
+  };
+
+  const submitReply = () => {
+    if (replyLoading || !replyDraft.trim() || !data) return;
+    const parsed = parseThread(replyDraft);
+    const roleBySender = new Map((data.messages || []).map((m) => [String(m.sender || '').trim().toLowerCase(), m.role]));
+    const withRoles = parsed.map((m) => ({
+      ...m,
+      role: roleBySender.get(String(m.sender || '').trim().toLowerCase()) || m.role || 'client',
+    }));
+    const distinctSenders = new Set(withRoles.map((m) => String(m.sender || '').trim().toLowerCase()));
+    if (withRoles.length > 1 && distinctSenders.size > 1) {
+      setReplyReviewMessages(withRoles);
+      return;
+    }
+    runReply(null);
   };
 
   const undoLastReply = async () => {
@@ -499,20 +544,31 @@ function WorkspaceInner({ guest = false }) {
               <CompletenessChecklist fields={data.fields} />
               <QuestionsPanel questions={data.questions} fields={data.fields} onChange={patchQuestion} />
               <AnsweredQuestionsPanel items={data.answeredQuestions || []} />
-              <ReplyPanel
-                value={replyDraft}
-                onChange={(v) => { setReplyDraft(v); setReplyError(''); }}
-                onSubmit={submitReply}
-                onUndo={undoLastReply}
-                canUndo={!!data.lastSnapshot}
-                loading={replyLoading}
-                undoing={undoing}
-                error={replyError}
-                maxChars={maxChars}
-                currentChars={(data.messages || []).reduce((n, m) => n + (m.text?.length || 0), 0) || data.requestText?.length || 0}
-                messageCount={(data.messages || []).length || 1}
-                maxMessages={maxMessages}
-              />
+              {replyReviewMessages ? (
+                <ThreadReviewPanel
+                  messages={replyReviewMessages}
+                  onChange={setReplyReviewMessages}
+                  onAnalyze={() => runReply(replyReviewMessages)}
+                  onTreatAsOne={() => runReply([{ id: 'm1', order: 0, sender: 'Client', role: 'client', sentAt: null, kind: 'reply', text: replyDraft }])}
+                  onBack={() => setReplyReviewMessages(null)}
+                  loading={replyLoading}
+                />
+              ) : (
+                <ReplyPanel
+                  value={replyDraft}
+                  onChange={(v) => { setReplyDraft(v); setReplyError(''); }}
+                  onSubmit={submitReply}
+                  onUndo={undoLastReply}
+                  canUndo={!!data.lastSnapshot}
+                  loading={replyLoading}
+                  undoing={undoing}
+                  error={replyError}
+                  maxChars={maxChars}
+                  currentChars={(data.messages || []).reduce((n, m) => n + (m.text?.length || 0), 0) || data.requestText?.length || 0}
+                  messageCount={(data.messages || []).length || 1}
+                  maxMessages={maxMessages}
+                />
+              )}
             </div>
           </div>
 
