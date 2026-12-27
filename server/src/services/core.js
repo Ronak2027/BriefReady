@@ -373,9 +373,239 @@ export function normaliseBrief(brief, lexicon = null) {
     messages,
     fields,
     answeredQuestions: Array.isArray(o.answeredQuestions) ? o.answeredQuestions : [],
+    conflicts: Array.isArray(o.conflicts) ? o.conflicts : [],
     vagueSpansByMsg: vagueSpansByMsg || {},
     counts: countStatuses(fields),
   };
+}
+
+const conflictPairKey = (a, b) => {
+  const ka = `${a.messageId}:${normalizeQuote(a.quote)}`;
+  const kb = `${b.messageId}:${normalizeQuote(b.quote)}`;
+  return ka < kb ? `${ka}||${kb}` : `${kb}||${ka}`;
+};
+
+const ONE_PAGE_RE = /\b(?:one|single|1)[\s-]?page\b/i;
+const ONE_PAGE_DOC_RE = /\b(?:one|single|1)[\s-]?page\s+(?:brochure|document|pdf|summary|flyer|guide|sheet)\b/i;
+
+function detectOnePageConflict(messages, fields) {
+  const pagesField = fields.find((f) => f.key === 'pages');
+  if (!pagesField || pagesField.status === 'missing' || !pagesField.evidence?.length) return null;
+
+  const pagesQuote = pagesField.evidence.map((e) => e.quote).join(' ');
+  if (/\bsections?\s*(?:for|like|:)/i.test(pagesQuote)) return null;
+
+  const pagesWithoutOnePage = pagesQuote.replace(/\b(?:one|single|1)[\s-]?page(?:\s+(?:site|website|app|layout))?\b/gi, '').trim();
+  if (!hasCountedOrMultiplePages(pagesWithoutOnePage)) return null;
+
+  const msgMap = new Map(messages.map((m) => [m.id, m]));
+  const historySpans = new Set(
+    fields.flatMap((f) => (f.history || []).flatMap((h) => (h.evidence || []).map((e) => `${e.messageId}:${e.start}:${e.end}`))),
+  );
+
+  let onePageHit = null;
+  // Prefer deliverable/pages/features current evidence first, then scan client messages
+  for (const f of fields) {
+    for (const ev of f.evidence || []) {
+      if (ONE_PAGE_RE.test(ev.quote) && !ONE_PAGE_DOC_RE.test(ev.quote)) {
+        onePageHit = ev;
+        break;
+      }
+    }
+    if (onePageHit) break;
+  }
+  if (!onePageHit) {
+    for (const m of messages) {
+      if (m.role !== 'client') continue;
+      const match = m.text.match(/[^.!?\n]*\b(?:one|single|1)[\s-]?page\b[^.!?\n]*/i);
+      if (match && !ONE_PAGE_DOC_RE.test(match[0])) {
+        const hit = verifyQuote(m.text, match[0].trim());
+        if (hit && !historySpans.has(`${m.id}:${hit.start}:${hit.end}`)) {
+          onePageHit = { messageId: m.id, quote: hit.exact, start: hit.start, end: hit.end };
+          break;
+        }
+      }
+    }
+  }
+  if (!onePageHit) return null;
+
+  const multiEv = pagesField.evidence.find((e) => hasCountedOrMultiplePages(e.quote.replace(/\b(?:one|single|1)[\s-]?page(?:\s+(?:site|website|app|layout))?\b/gi, ''))) || pagesField.evidence[0];
+  if (!multiEv || normalizeQuote(onePageHit.quote) === normalizeQuote(multiEv.quote)) return null;
+  if (msgMap.get(onePageHit.messageId)?.role !== 'client' || msgMap.get(multiEv.messageId)?.role !== 'client') return null;
+
+  return {
+    fieldKeys: ['deliverable', 'pages'],
+    explanation: 'The request mentions a one-page site while also listing multiple separate pages.',
+    a: onePageHit,
+    b: multiEv,
+    question: 'Should this be a single one-page site with sections, or a multi-page website with separate pages?',
+  };
+}
+
+export function verifyConflicts(messages, modelConflicts = [], fields = [], existingConflicts = []) {
+  const msgMap = new Map((messages || []).map((m) => [m.id, m]));
+  const historySpans = new Set(
+    (fields || []).flatMap((f) => (f.history || []).flatMap((h) => (h.evidence || []).map((e) => `${e.messageId}:${normalizeQuote(e.quote)}`))),
+  );
+  const blockedPairs = new Set(
+    (existingConflicts || [])
+      .filter((c) => c.status !== 'open' && c.a?.quote && c.b?.quote)
+      .map((c) => conflictPairKey(c.a, c.b)),
+  );
+  const seenPairs = new Set();
+  const out = [];
+
+  const tryAdd = (c) => {
+    if (!c?.a?.messageId || !c?.a?.quote || !c?.b?.messageId || !c?.b?.quote) return;
+    const ma = msgMap.get(c.a.messageId);
+    const mb = msgMap.get(c.b.messageId);
+    if (!ma || !mb || ma.role !== 'client' || mb.role !== 'client') return;
+    const ha = verifyQuote(ma.text, c.a.quote);
+    const hb = verifyQuote(mb.text, c.b.quote);
+    if (!ha || !hb) return;
+    if (normalizeQuote(ha.exact) === normalizeQuote(hb.exact) && ma.id === mb.id) return;
+    if (historySpans.has(`${ma.id}:${normalizeQuote(ha.exact)}`) || historySpans.has(`${mb.id}:${normalizeQuote(hb.exact)}`)) return;
+
+    const a = { messageId: ma.id, quote: ha.exact, start: ha.start, end: ha.end };
+    const b = { messageId: mb.id, quote: hb.exact, start: hb.start, end: hb.end };
+    const pk = conflictPairKey(a, b);
+    if (blockedPairs.has(pk) || seenPairs.has(pk)) return;
+    seenPairs.add(pk);
+
+    const fieldKeys = (Array.isArray(c.fieldKeys) ? c.fieldKeys : []).filter((k) => FIELD_KEYS.includes(k));
+    out.push({
+      id: `c${out.length + 1}`,
+      fieldKeys: fieldKeys.length ? fieldKeys : ['pages'],
+      explanation: String(c.explanation || 'Two parts of the request disagree with each other.').trim(),
+      a,
+      b,
+      question: String(c.question || 'Could you clarify which of these two requirements we should follow?').trim(),
+      status: 'open',
+      decidedByUser: false,
+      previousFieldStates: {},
+    });
+  };
+
+  for (const c of modelConflicts || []) {
+    if (out.length >= 5) break;
+    tryAdd(c);
+  }
+
+  if (out.length < 5) {
+    const det = detectOnePageConflict(messages, fields);
+    if (det) {
+      // Avoid duplicating if an existing verified conflict already flags pages/deliverable with one-page
+      const alreadyCoversOnePage = out.some(
+        (c) => (c.fieldKeys.includes('pages') || c.fieldKeys.includes('deliverable')) && (ONE_PAGE_RE.test(c.a.quote) || ONE_PAGE_RE.test(c.b.quote)),
+      );
+      if (!alreadyCoversOnePage) tryAdd(det);
+    }
+  }
+
+  return out.slice(0, 5);
+}
+
+export function applyConflictEffects(fields, conflicts, modelQuestions = [], settings = DEFAULT_SETTINGS) {
+  const openConflicts = (conflicts || []).filter((c) => c.status === 'open');
+  const nextFields = (fields || []).map((f) => ({ ...f }));
+  const extraQuestions = [...(modelQuestions || [])];
+
+  for (const c of openConflicts) {
+    const affectedKeys = new Set(c.fieldKeys || []);
+    for (const f of nextFields) {
+      if ((f.evidence || []).some((e) => (e.messageId === c.a.messageId && e.start === c.a.start) || (e.messageId === c.b.messageId && e.start === c.b.start))) {
+        affectedKeys.add(f.key);
+      }
+    }
+    const prevStates = { ...(c.previousFieldStates || {}) };
+    for (const k of affectedKeys) {
+      const f = nextFields.find((x) => x.key === k);
+      if (!f || f.edited) continue; // 4.8b: never change hand-edited fields without showing user
+      if (!prevStates[k]) {
+        prevStates[k] = { status: f.status, value: f.value, evidence: f.evidence || [], history: f.history || [] };
+      }
+      if (f.status === 'confirmed') f.status = 'unclear';
+    }
+    c.previousFieldStates = prevStates;
+
+    const qKey = [...affectedKeys][0] || 'pages';
+    if (c.question && !extraQuestions.some((q) => q.key === qKey && q.text === c.question)) {
+      extraQuestions.unshift({ key: qKey, text: c.question, reason: c.explanation });
+    }
+  }
+
+  const questions = rankQuestions(nextFields, extraQuestions, settings, FIELD_LABELS);
+  return { fields: nextFields, conflicts, questions, counts: countStatuses(nextFields) };
+}
+
+export function resolveConflict(brief, conflictId, choice, settings = DEFAULT_SETTINGS) {
+  const conflicts = (brief.conflicts || []).map((c) => ({ ...c, previousFieldStates: { ...(c.previousFieldStates || {}) } }));
+  const c = conflicts.find((x) => x.id === conflictId);
+  if (!c) return null;
+
+  let fields = (brief.fields || []).map((f) => ({ ...f, evidence: [...(f.evidence || [])], history: [...(f.history || [])] }));
+
+  if (choice === 'open') {
+    // Undo the user's conflict choice
+    for (const [k, snap] of Object.entries(c.previousFieldStates || {})) {
+      const f = fields.find((x) => x.key === k);
+      if (!f || f.edited) continue;
+      f.status = snap.status;
+      f.value = snap.value ?? f.value;
+      f.evidence = snap.evidence ?? f.evidence;
+      f.history = snap.history ?? f.history;
+      f.quote = f.evidence[0]?.quote || null;
+      f.start = f.evidence[0]?.start;
+      f.end = f.evidence[0]?.end;
+    }
+    c.status = 'open';
+    c.decidedByUser = false;
+    const applied = applyConflictEffects(fields, conflicts, brief.questions || [], settings);
+    return { ...brief, ...applied };
+  }
+
+  if (choice === 'dismissed') {
+    c.status = 'dismissed';
+    c.decidedByUser = true;
+    for (const [k, snap] of Object.entries(c.previousFieldStates || {})) {
+      const f = fields.find((x) => x.key === k);
+      if (!f || f.edited) continue;
+      const stillInOtherOpen = conflicts.some((oc) => oc.id !== c.id && oc.status === 'open' && oc.fieldKeys.includes(k));
+      if (!stillInOtherOpen) f.status = snap.status;
+    }
+  } else if (choice === 'first' || choice === 'second') {
+    c.status = choice;
+    c.decidedByUser = true;
+    const chosen = choice === 'first' ? c.a : c.b;
+    const rejected = choice === 'first' ? c.b : c.a;
+
+    for (const k of new Set([...(c.fieldKeys || []), ...Object.keys(c.previousFieldStates || {})])) {
+      const f = fields.find((x) => x.key === k);
+      if (!f || f.edited) continue;
+      if (!c.previousFieldStates[k]) {
+        c.previousFieldStates[k] = { status: f.status, value: f.value, evidence: [...f.evidence], history: [...f.history] };
+      }
+      const hadRejected = f.evidence.some((e) => e.messageId === rejected.messageId && (e.start === rejected.start || normalizeQuote(e.quote) === normalizeQuote(rejected.quote)));
+      if (hadRejected) {
+        f.evidence = f.evidence.filter((e) => !(e.messageId === rejected.messageId && (e.start === rejected.start || normalizeQuote(e.quote) === normalizeQuote(rejected.quote))));
+        if (!f.history.some((h) => h.evidence?.some((e) => e.quote === rejected.quote))) {
+          f.history.push({ value: rejected.quote, status: 'unclear', evidence: [rejected] });
+        }
+      }
+      f.quote = f.evidence[0]?.quote || null;
+      f.start = f.evidence[0]?.start;
+      f.end = f.evidence[0]?.end;
+      if (f.evidence.length === 0) {
+        f.status = 'unclear';
+      } else if (f.evidence.some((e) => e.messageId === chosen.messageId && e.start === chosen.start) || !hadRejected) {
+        const prevStatus = c.previousFieldStates[k]?.status || 'confirmed';
+        f.status = applyStatusRules({ ...f, status: prevStatus === 'missing' ? 'unclear' : prevStatus }).status;
+      }
+    }
+  }
+
+  const applied = applyConflictEffects(fields, conflicts, brief.questions || [], settings);
+  return { ...brief, ...applied };
 }
 
 export const getActiveQuestions = (questions = [], fields = []) =>
@@ -543,20 +773,49 @@ export function mergeReply(previousBrief, newResult, addedIds = [], settings = D
     return rq;
   });
 
-  const counts = countStatuses(fields);
+  // 4.8: Merge conflicts — keep dismissed/resolved conflicts, keep open conflicts if reply didn't settle them, add new conflicts
+  const prevConflicts = Array.isArray(previousBrief.conflicts) ? previousBrief.conflicts : [];
+  const keptConflicts = [];
+  for (const pc of prevConflicts) {
+    if (pc.status !== 'open') {
+      keptConflicts.push(pc);
+      continue;
+    }
+    const anySettledByReply = (pc.fieldKeys || []).some((k) => changedSet.has(k) && fields.find((f) => f.key === k)?.status === 'confirmed');
+    if (!anySettledByReply) {
+      keptConflicts.push(pc);
+    }
+  }
+  const newConflicts = verifyConflicts(newResult.messages || previousBrief.messages || [], newResult.conflicts || [], fields, keptConflicts);
+  const existingKeys = new Set(keptConflicts.map((c) => conflictPairKey(c.a, c.b)));
+  const mergedConflicts = [
+    ...keptConflicts,
+    ...newConflicts.filter((nc) => !existingKeys.has(conflictPairKey(nc.a, nc.b))),
+  ].slice(0, 5);
+  mergedConflicts.forEach((c, idx) => { c.id = c.id || `c${idx + 1}`; });
+
+  const applied = applyConflictEffects(fields, mergedConflicts, questions, settings);
+  const finalFields = applied.fields;
+  const finalQuestions = applied.questions.map((rq) => {
+    const existing = openMap.get(rq.key);
+    return existing ? { ...rq, text: existing.text, resolved: !!existing.resolved } : rq;
+  });
+
+  const counts = countStatuses(finalFields);
   return {
     messages: newResult.messages || previousBrief.messages || [],
-    fields,
-    questions,
+    fields: finalFields,
+    questions: finalQuestions,
     answeredQuestions,
+    conflicts: applied.conflicts,
     vagueSpansByMsg: newResult.vagueSpansByMsg || previousBrief.vagueSpansByMsg || {},
     counts,
     model: newResult.model || previousBrief.model,
     summary: {
       settled,
       changed,
-      openQuestions: getActiveQuestions(questions, fields).length,
-      allConfirmed: fields.every((f) => f.status === 'confirmed'),
+      openQuestions: getActiveQuestions(finalQuestions, finalFields).length,
+      allConfirmed: finalFields.every((f) => f.status === 'confirmed'),
       changedKeys,
     },
   };

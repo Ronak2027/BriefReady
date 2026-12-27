@@ -5,7 +5,7 @@ import { Brief, AnalysisLog } from '../models/index.js';
 import { AppError, parse, wrap, hashIp, clientIp } from '../utils/index.js';
 import { requireAuth } from '../middleware/index.js';
 import { FIELD_KEYS, STATUSES } from '../config/index.js';
-import { appendReplyMessages, countStatuses, getActiveQuestions, getLexicon, getSettings, mergeReply, normaliseBrief } from '../services/core.js';
+import { appendReplyMessages, countStatuses, getActiveQuestions, getLexicon, getSettings, mergeReply, normaliseBrief, resolveConflict } from '../services/core.js';
 import { analyzeText } from '../services/analysis.js';
 import { MODEL } from '../services/gemini.js';
 
@@ -249,6 +249,7 @@ r.post(
       fields: prev.fields,
       questions: prev.questions,
       answeredQuestions: prev.answeredQuestions,
+      conflicts: prev.conflicts,
       vagueSpansByMsg: prev.vagueSpansByMsg,
       counts: prev.counts,
     };
@@ -257,6 +258,7 @@ r.post(
     b.fields = merged.fields;
     b.questions = merged.questions;
     b.answeredQuestions = merged.answeredQuestions;
+    b.conflicts = merged.conflicts;
     b.vagueSpansByMsg = merged.vagueSpansByMsg;
     b.counts = merged.counts;
     await b.save();
@@ -277,9 +279,33 @@ r.post(
     b.fields = snap.fields;
     b.questions = snap.questions;
     b.answeredQuestions = snap.answeredQuestions || [];
+    b.conflicts = snap.conflicts || [];
     b.vagueSpansByMsg = snap.vagueSpansByMsg || {};
     b.counts = snap.counts || countStatuses(snap.fields || []);
     b.lastSnapshot = null;
+    await b.save();
+    res.json({ brief: serialize(b) });
+  }),
+);
+
+r.post(
+  '/:id/conflict',
+  wrap(async (req, res) => {
+    const d = parse(
+      z.object({
+        conflictId: z.string().min(1),
+        choice: z.enum(['first', 'second', 'dismissed', 'open']),
+      }),
+      req.body,
+    );
+    const [b, settings] = await Promise.all([findOwn(req), getSettings()]);
+    const prev = normaliseBrief(b);
+    const resolved = resolveConflict(prev, d.conflictId, d.choice, settings);
+    if (!resolved) throw new AppError(404, 'NOT_FOUND', 'Conflict not found.');
+    b.conflicts = resolved.conflicts;
+    b.fields = resolved.fields;
+    b.questions = resolved.questions;
+    b.counts = resolved.counts;
     await b.save();
     res.json({ brief: serialize(b) });
   }),

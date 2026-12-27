@@ -27,6 +27,7 @@ const validAiResponse = JSON.stringify({
     text: `Question for ${key}?`,
     reason: `Need ${key}`,
   })),
+  conflicts: [],
 });
 
 let mem;
@@ -146,6 +147,7 @@ test('P2-4, P2-5, P2-6 saves vagueSpansByMsg, accepts 20k-char Hindi payload (~1
         vagueTerms: key === 'style' ? ['modern'] : [],
       })),
       questions: [],
+      conflicts: [],
     }),
   }));
 

@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { Brief, AnalysisLog } from '../models/index.js';
 import { AppError, parse, wrap, hashIp, clientIp } from '../utils/index.js';
 import { optionalAuth } from '../middleware/index.js';
-import { getSettings, buildBriefTitle, isEmptyBrief, appendReplyMessages, mergeReply, verifyThreadFields, scanVague, getLexicon, getActiveQuestions } from '../services/core.js';
+import { getSettings, buildBriefTitle, isEmptyBrief, appendReplyMessages, mergeReply, verifyConflicts, verifyThreadFields, scanVague, getLexicon, getActiveQuestions } from '../services/core.js';
 import { FIELD_KEYS, STATUSES } from '../config/index.js';
 import { analyzeText } from '../services/analysis.js';
 import { MODEL } from '../services/gemini.js';
@@ -141,6 +141,7 @@ r.post(
             fields: z.array(fieldSchema).length(8),
             questions: z.array(z.object({ key: z.enum(FIELD_KEYS), text: z.string().min(1).max(500), resolved: z.boolean().optional(), reason: z.string().optional(), score: z.number().optional(), risk: z.string().optional() })).default([]),
             answeredQuestions: z.array(z.object({ key: z.enum(FIELD_KEYS), text: z.string(), answer: z.string(), messageId: z.string().nullable().optional() })).default([]),
+            conflicts: z.array(z.any()).default([]),
           }),
         })
         .refine((v) => Boolean(v.replyText || v.replyMessages?.length), { message: 'Paste the client reply first.', path: ['replyText'] }),
@@ -184,7 +185,7 @@ r.post(
       throw new AppError(429, 'RATE_LIMITED', `You can analyze up to ${limit} requests per hour from this network.`);
     }
 
-    // Re-verify existing quotes on the server (never trust client-supplied quotes)
+    // Re-verify existing quotes and conflicts on the server (never trust client-supplied quotes)
     const lexicon = await getLexicon();
     const prevSpans = Object.fromEntries(serverMsgs.map((m) => [m.id, scanVague(m.text, lexicon)]));
     const verifiedPrevFields = verifyThreadFields(serverMsgs, d.brief.fields, prevSpans).map((vf) => {
@@ -193,7 +194,15 @@ r.post(
         ? { ...vf, value: orig.value, status: orig.status, edited: true, aiStatus: vf.status, aiValue: vf.value, pendingClientUpdate: orig.pendingClientUpdate ?? null }
         : { ...vf, pendingClientUpdate: orig?.pendingClientUpdate ?? null };
     });
-    const prevBrief = { ...d.brief, messages: serverMsgs, fields: verifiedPrevFields, vagueSpansByMsg: prevSpans };
+    const verifiedConflicts = (d.brief.conflicts || [])
+      .map((c) => {
+        if (!c?.a?.messageId || !c?.a?.quote || !c?.b?.messageId || !c?.b?.quote) return null;
+        const verifiedOpen = verifyConflicts(serverMsgs, [c], verifiedPrevFields, []);
+        if (!verifiedOpen.length) return null;
+        return { ...verifiedOpen[0], id: c.id || verifiedOpen[0].id, status: c.status || 'open', decidedByUser: !!c.decidedByUser, previousFieldStates: c.previousFieldStates || {} };
+      })
+      .filter(Boolean);
+    const prevBrief = { ...d.brief, messages: serverMsgs, fields: verifiedPrevFields, conflicts: verifiedConflicts, vagueSpansByMsg: prevSpans };
 
     const requestText = appended.messages.map((m) => m.text).join('\n\n');
     let result;

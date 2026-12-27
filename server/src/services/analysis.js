@@ -1,6 +1,6 @@
 import { FIELD_LABELS } from '../config/index.js';
 import { generateBrief, MODEL } from './gemini.js';
-import { getLexicon, getSettings, scanVague, verifyThreadFields, rankQuestions, countStatuses } from './core.js';
+import { applyConflictEffects, getLexicon, getSettings, scanVague, verifyConflicts, verifyThreadFields } from './core.js';
 import { parseThread } from './thread.js';
 
 const escapePromptTags = (s) =>
@@ -53,7 +53,22 @@ export async function analyzeText(input) {
 
   const vagueSpansByMsg = Object.fromEntries(messages.map((m) => [m.id, scanVague(m.text, lexicon)]));
   const vagueSpans = messages.length === 1 ? vagueSpansByMsg[messages[0].id] || [] : [];
-  const fields = verifyThreadFields(messages, unescapedFields, vagueSpansByMsg);
-  const questions = rankQuestions(fields, model.questions, settings, FIELD_LABELS);
-  return { messages, fields, questions, vagueSpans, vagueSpansByMsg, counts: countStatuses(fields), model: MODEL };
+  const rawFields = verifyThreadFields(messages, unescapedFields, vagueSpansByMsg);
+  const unescapedConflicts = (model.conflicts || []).map((c) => ({
+    ...c,
+    a: c.a ? { ...c.a, quote: unescapePromptTags(c.a.quote) } : c.a,
+    b: c.b ? { ...c.b, quote: unescapePromptTags(c.b.quote) } : c.b,
+  }));
+  const conflicts = verifyConflicts(messages, unescapedConflicts, rawFields);
+  const applied = applyConflictEffects(rawFields, conflicts, model.questions, settings);
+  return {
+    messages,
+    fields: applied.fields,
+    questions: applied.questions,
+    conflicts: applied.conflicts,
+    vagueSpans,
+    vagueSpansByMsg,
+    counts: applied.counts,
+    model: MODEL,
+  };
 }

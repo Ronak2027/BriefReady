@@ -39,6 +39,7 @@ export const api = {
   patchBrief: (id, b) => d(http.patch(`/briefs/${id}`, b)),
   replyBrief: (id, b, signal) => d(http.post(`/briefs/${id}/reply`, b, { signal, timeout: 60000 })),
   undoReply: (id) => d(http.post(`/briefs/${id}/undo`)),
+  resolveConflict: (id, b) => d(http.post(`/briefs/${id}/conflict`, b)),
   duplicateBrief: (id) => d(http.post(`/briefs/${id}/duplicate`)),
   deleteBrief: (id) => http.delete(`/briefs/${id}`),
   deleteAllBriefs: () => http.delete('/briefs'),

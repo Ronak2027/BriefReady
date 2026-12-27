@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { ArrowDown, ArrowUp, Check, ChevronDown, ChevronUp, Copy, CornerDownRight, Eraser, Pencil, RotateCcw, Sparkles, CheckCircle2, Circle, Trash2, Undo2 } from 'lucide-react';
+import { AlertTriangle, ArrowDown, ArrowUp, Check, ChevronDown, ChevronUp, Copy, CornerDownRight, Eraser, Pencil, RotateCcw, Sparkles, CheckCircle2, Circle, Trash2, Undo2 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { Button, Card, RiskBadge, StatusBadge, Progress, Select, Switch, Menu, STATUS_COLOR } from './ui';
 import { buildSegments, copyText, cx, countsOf, FIELD_LABELS, questionsMessage, STATUS_LABEL } from '../lib/utils';
@@ -452,6 +452,65 @@ export function ReplyPanel({ value, onChange, onSubmit, onUndo, canUndo, loading
           )}
         </div>
         <span className="text-xs text-faint">{(currentChars + value.length).toLocaleString()} / {maxChars.toLocaleString()} chars</span>
+      </div>
+    </Card>
+  );
+}
+
+/* ---------- contradictions ---------- */
+export function ConflictsPanel({ conflicts = [], messages = [], onSelectQuote, onResolve, busyId }) {
+  if (!conflicts.length) return null;
+  const msgMap = Object.fromEntries(messages.map((m) => [m.id, m]));
+  const attr = (ev) => {
+    const m = msgMap[ev?.messageId];
+    return m ? `${m.sender || 'Client'}${m.sentAt ? `, ${m.sentAt}` : ''}` : 'Client';
+  };
+
+  return (
+    <Card title="Contradictions" subtitle="Statements in the request that disagree with each other.">
+      <div className="space-y-4">
+        {conflicts.map((c) => {
+          const isOpen = c.status === 'open';
+          const busy = busyId === c.id;
+          return (
+            <div key={c.id} className={cx('rounded-lg border p-4', isOpen ? 'border-amber-200 bg-warn-tint/40' : 'border-line bg-page')}>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <AlertTriangle className={cx('h-4 w-4 shrink-0', isOpen ? 'text-warn' : 'text-muted')} />
+                  <p className="text-sm font-semibold text-ink">{c.explanation}</p>
+                </div>
+                {!isOpen && (
+                  <div className="flex items-center gap-2">
+                    <span className="rounded-full border border-indigo-100 bg-brand-tint px-2 py-0.5 text-[11px] font-medium text-brand">
+                      Decided by you ({c.status === 'first' ? 'First is right' : c.status === 'second' ? 'Second is right' : 'Not a conflict'})
+                    </span>
+                    <Button size="sm" variant="ghost" icon={Undo2} loading={busy} onClick={() => onResolve(c.id, 'open')}>Undo</Button>
+                  </div>
+                )}
+              </div>
+
+              {isOpen && (
+                <>
+                  <div className="mt-3 grid gap-3 sm:grid-cols-2">
+                    {[c.a, c.b].map((ev, idx) => (
+                      <button key={idx} type="button" onClick={() => onSelectQuote?.(c.fieldKeys?.[0], ev?.messageId)}
+                        className="rounded-lg border border-line bg-white p-3 text-left transition-colors hover:border-brand">
+                        <p className="text-[11px] font-semibold text-muted">{idx === 0 ? 'First' : 'Second'} · {attr(ev)}</p>
+                        <p className="mt-1 font-mono text-xs leading-relaxed text-slate-700">“{ev?.quote}”</p>
+                      </button>
+                    ))}
+                  </div>
+                  {c.question && <p className="mt-3 text-xs text-slate-700"><span className="font-semibold">Question to ask:</span> {c.question}</p>}
+                  <div className="mt-3 flex flex-wrap gap-2">
+                    <Button size="sm" variant="secondary" loading={busy} onClick={() => onResolve(c.id, 'first')}>First is right</Button>
+                    <Button size="sm" variant="secondary" loading={busy} onClick={() => onResolve(c.id, 'second')}>Second is right</Button>
+                    <Button size="sm" variant="ghost" loading={busy} onClick={() => onResolve(c.id, 'dismissed')}>Not a conflict</Button>
+                  </div>
+                </>
+              )}
+            </div>
+          );
+        })}
       </div>
     </Card>
   );

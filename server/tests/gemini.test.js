@@ -21,6 +21,7 @@ const validPayload = JSON.stringify({
     text: `Question for ${key}?`,
     reason: `Need ${key}`,
   })),
+  conflicts: [],
 });
 
 test('Gap 3 generateBrief enforces <50s budget on mocked slow responses', async (t) => {

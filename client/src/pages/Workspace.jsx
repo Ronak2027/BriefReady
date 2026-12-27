@@ -5,8 +5,8 @@ import { ArrowLeft, Check, Copy, Download, FileText, MoreHorizontal, Pencil, Sav
 import { api, errMsg, isCancel } from '../lib/api';
 import { useAuth } from '../context/Auth';
 import { Button, BriefStatusBadge, ConfirmDialog, ErrorState, Logo, Menu, Modal } from '../components/ui';
-import { AnalysisOverview, AnsweredQuestionsPanel, BriefFieldCard, CompletenessChecklist, DEFAULT_MAX_CHARS, InputPanel, LoadingResult, QuestionsPanel, ReplyPanel, RequestViewer, ThreadReviewPanel } from '../components/workspace';
-import { briefToText, copyText, cx, countsOf, download, FIELD_KEYS, GUEST_STORAGE_KEY, parseGuestState } from '../lib/utils';
+import { AnalysisOverview, AnsweredQuestionsPanel, BriefFieldCard, CompletenessChecklist, ConflictsPanel, DEFAULT_MAX_CHARS, InputPanel, LoadingResult, QuestionsPanel, ReplyPanel, RequestViewer, ThreadReviewPanel } from '../components/workspace';
+import { briefToText, copyText, cx, countsOf, download, FIELD_KEYS, GUEST_STORAGE_KEY, parseGuestState, resolveGuestConflict } from '../lib/utils';
 import { parseThread } from '../lib/thread';
 
 function readGuestState() {
@@ -117,6 +117,7 @@ function WorkspaceInner({ guest = false }) {
   const [replyReviewMessages, setReplyReviewMessages] = useState(null);
   const [replyLoading, setReplyLoading] = useState(false);
   const [undoing, setUndoing] = useState(false);
+  const [conflictBusyId, setConflictBusyId] = useState(null);
   const [replyError, setReplyError] = useState('');
   const [activeKey, setActiveKey] = useState(null);
   const [pulseKey, setPulseKey] = useState(null);
@@ -297,8 +298,8 @@ function WorkspaceInner({ guest = false }) {
     setDelBusy(true);
     try { await api.deleteBrief(data.id); toast.success('Brief deleted'); nav('/history'); } catch (e) { toast.error(errMsg(e)); setDelBusy(false); }
   };
-  const exportMd = () => { download(`${(data.title || 'brief').replace(/[^\w-]+/g, '-').slice(0, 50)}.md`, briefToText(data.title, data.fields, data.questions, data.messages)); toast.success('Brief downloaded'); };
-  const copyBrief = async () => { (await copyText(briefToText(data.title, data.fields, data.questions, data.messages))) ? toast.success('Brief copied to clipboard') : toast.error('Could not copy'); };
+  const exportMd = () => { download(`${(data.title || 'brief').replace(/[^\w-]+/g, '-').slice(0, 50)}.md`, briefToText(data.title, data.fields, data.questions, data.messages, data.conflicts)); toast.success('Brief downloaded'); };
+  const copyBrief = async () => { (await copyText(briefToText(data.title, data.fields, data.questions, data.messages, data.conflicts))) ? toast.success('Brief copied to clipboard') : toast.error('Could not copy'); };
   const reset = () => { if (guest) { clearGuestState(); setData(null); setReviewMessages([]); setReplyDraft(''); setReplySummary(null); setReplyError(''); setPhase('input'); setDirty(false); setInputError(''); } else nav('/workspace/new'); };
 
   const runReply = async (reviewedMsgs = null) => {
@@ -332,6 +333,7 @@ function WorkspaceInner({ guest = false }) {
             fields: data.fields,
             questions: data.questions,
             answeredQuestions: data.answeredQuestions || [],
+            conflicts: data.conflicts || [],
           },
         });
         const snap = {
@@ -340,6 +342,7 @@ function WorkspaceInner({ guest = false }) {
           fields: data.fields,
           questions: data.questions,
           answeredQuestions: data.answeredQuestions || [],
+          conflicts: data.conflicts || [],
           vagueSpansByMsg: data.vagueSpansByMsg || {},
         };
         setData((cur) => ({
@@ -433,6 +436,25 @@ function WorkspaceInner({ guest = false }) {
         };
       }),
     }));
+  };
+
+  const handleConflictChoice = async (conflictId, choice) => {
+    if (!data) return;
+    if (signedIn && data.id) {
+      setConflictBusyId(conflictId);
+      try {
+        const r = await api.resolveConflict(data.id, { conflictId, choice });
+        setData(r.brief);
+        toast.success(choice === 'open' ? 'Conflict restored' : 'Choice saved');
+      } catch (e) {
+        toast.error(errMsg(e));
+      } finally {
+        setConflictBusyId(null);
+      }
+      return;
+    }
+    setData((cur) => resolveGuestConflict(cur, conflictId, choice));
+    toast.success(choice === 'open' ? 'Conflict restored' : 'Choice saved');
   };
 
   const hasResult = phase === 'result' && data;
@@ -533,6 +555,13 @@ function WorkspaceInner({ guest = false }) {
               <AnalysisOverview fields={data.fields} />
             </div>
             <div className="min-w-0 space-y-5">
+              <ConflictsPanel
+                conflicts={data.conflicts || []}
+                messages={data.messages || []}
+                onSelectQuote={(k, msgId) => selectQuote(k, msgId)}
+                onResolve={handleConflictChoice}
+                busyId={conflictBusyId}
+              />
               <section className="card">
                 <header className="border-b border-line px-5 py-4"><h2 className="text-[15px] font-semibold">Generated Project Brief</h2><p className="mt-0.5 text-xs text-muted">Review and refine the information extracted from the request.</p></header>
                 <div className="space-y-3 p-4">

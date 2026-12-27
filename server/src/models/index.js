@@ -81,6 +81,31 @@ const questionSchema = new Schema(
   { _id: false },
 );
 
+const conflictQuoteSchema = new Schema(
+  {
+    messageId: { type: String, required: true },
+    quote: { type: String, required: true },
+    start: Number,
+    end: Number,
+  },
+  { _id: false },
+);
+
+const conflictSchema = new Schema(
+  {
+    id: { type: String, required: true },
+    fieldKeys: [String],
+    explanation: { type: String, default: '' },
+    a: conflictQuoteSchema,
+    b: conflictQuoteSchema,
+    question: { type: String, default: '' },
+    status: { type: String, enum: ['open', 'first', 'second', 'dismissed'], default: 'open' },
+    decidedByUser: { type: Boolean, default: false },
+    previousFieldStates: { type: Schema.Types.Mixed, default: {} },
+  },
+  { _id: false },
+);
+
 const briefSchema = new Schema(
   {
     userId: { type: Schema.Types.ObjectId, ref: 'User', required: true, index: true },
@@ -90,6 +115,7 @@ const briefSchema = new Schema(
     fields: [fieldSchema],
     questions: [questionSchema],
     answeredQuestions: [{ _id: false, key: String, text: String, answer: String, messageId: String }],
+    conflicts: [conflictSchema],
     vagueSpans: [{ _id: false, term: String, start: Number, end: Number }],
     vagueSpansByMsg: { type: Schema.Types.Mixed, default: {} },
     counts: { confirmed: Number, unclear: Number, missing: Number },

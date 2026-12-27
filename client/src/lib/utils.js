@@ -42,9 +42,24 @@ export function buildSegments(text, fields, vagueSpans = []) {
   return out;
 }
 
-export function briefToText(title, fields, questions, messages = []) {
+export function briefToText(title, fields, questions, messages = [], conflicts = []) {
   const msgMap = Object.fromEntries((messages || []).map((m) => [m.id, m]));
   const lines = [`# ${title || 'Project brief'}`, ''];
+  if (conflicts?.length) {
+    lines.push('## Contradictions');
+    conflicts.forEach((c, idx) => {
+      const ma = msgMap[c.a?.messageId];
+      const mb = msgMap[c.b?.messageId];
+      const wa = ma ? `${ma.sender || 'Client'}${ma.sentAt ? `, ${ma.sentAt}` : ''}` : 'Client';
+      const wb = mb ? `${mb.sender || 'Client'}${mb.sentAt ? `, ${mb.sentAt}` : ''}` : 'Client';
+      const tag = c.status === 'open' ? 'Open' : c.status === 'dismissed' ? 'Not a conflict (Decided by you)' : `${c.status === 'first' ? 'First' : 'Second'} chosen (Decided by you)`;
+      lines.push(`${idx + 1}. [${tag}] ${c.explanation}`);
+      lines.push(`   - Quote 1 (${wa}): "${c.a?.quote || ''}"`);
+      lines.push(`   - Quote 2 (${wb}): "${c.b?.quote || ''}"`);
+      if (c.status === 'open' && c.question) lines.push(`   - Question: ${c.question}`);
+    });
+    lines.push('');
+  }
   fields.forEach((f) => {
     lines.push(`## ${FIELD_LABELS[f.key]} [${STATUS_LABEL[f.status]}]`);
     lines.push(f.status === 'missing' || !f.value ? 'To be confirmed' : f.value);
@@ -98,6 +113,73 @@ export function download(filename, text, type = 'text/markdown') {
 
 export const cx = (...c) => c.filter(Boolean).join(' ');
 
+export function resolveGuestConflict(brief, conflictId, choice) {
+  const conflicts = (brief.conflicts || []).map((c) => ({ ...c, previousFieldStates: { ...(c.previousFieldStates || {}) } }));
+  const c = conflicts.find((x) => x.id === conflictId);
+  if (!c) return brief;
+  const fields = (brief.fields || []).map((f) => ({ ...f, evidence: [...(f.evidence || [])], history: [...(f.history || [])] }));
+
+  if (choice === 'open') {
+    for (const [k, snap] of Object.entries(c.previousFieldStates || {})) {
+      const f = fields.find((x) => x.key === k);
+      if (!f || f.edited) continue;
+      f.status = snap.status;
+      f.value = snap.value ?? f.value;
+      f.evidence = snap.evidence ?? f.evidence;
+      f.history = snap.history ?? f.history;
+      f.quote = f.evidence[0]?.quote || null;
+      f.start = f.evidence[0]?.start;
+      f.end = f.evidence[0]?.end;
+    }
+    c.status = 'open';
+    c.decidedByUser = false;
+    for (const oc of conflicts) {
+      if (oc.status !== 'open') continue;
+      for (const k of oc.fieldKeys || []) {
+        const f = fields.find((x) => x.key === k);
+        if (f && !f.edited && f.status === 'confirmed') f.status = 'unclear';
+      }
+    }
+  } else if (choice === 'dismissed') {
+    c.status = 'dismissed';
+    c.decidedByUser = true;
+    for (const [k, snap] of Object.entries(c.previousFieldStates || {})) {
+      const f = fields.find((x) => x.key === k);
+      if (!f || f.edited) continue;
+      const stillOpen = conflicts.some((oc) => oc.id !== c.id && oc.status === 'open' && (oc.fieldKeys || []).includes(k));
+      if (!stillOpen) f.status = snap.status;
+    }
+  } else if (choice === 'first' || choice === 'second') {
+    c.status = choice;
+    c.decidedByUser = true;
+    const chosen = choice === 'first' ? c.a : c.b;
+    const rejected = choice === 'first' ? c.b : c.a;
+    for (const k of new Set([...(c.fieldKeys || []), ...Object.keys(c.previousFieldStates || {})])) {
+      const f = fields.find((x) => x.key === k);
+      if (!f || f.edited) continue;
+      if (!c.previousFieldStates[k]) {
+        c.previousFieldStates[k] = { status: f.status, value: f.value, evidence: [...f.evidence], history: [...f.history] };
+      }
+      const hadRejected = f.evidence.some((e) => e.messageId === rejected.messageId && (e.start === rejected.start || e.quote === rejected.quote));
+      if (hadRejected) {
+        f.evidence = f.evidence.filter((e) => !(e.messageId === rejected.messageId && (e.start === rejected.start || e.quote === rejected.quote)));
+        if (!f.history.some((h) => h.evidence?.some((e) => e.quote === rejected.quote))) {
+          f.history.push({ value: rejected.quote, status: 'unclear', evidence: [rejected] });
+        }
+      }
+      f.quote = f.evidence[0]?.quote || null;
+      f.start = f.evidence[0]?.start;
+      f.end = f.evidence[0]?.end;
+      if (f.evidence.length === 0) {
+        f.status = 'unclear';
+      } else if (f.evidence.some((e) => e.messageId === chosen.messageId && e.start === chosen.start) || !hadRejected) {
+        const prevStatus = c.previousFieldStates[k]?.status || 'confirmed';
+        f.status = prevStatus === 'missing' ? 'unclear' : prevStatus;
+      }
+    }
+  }
+  return { ...brief, fields, conflicts };
+}
 export const GUEST_STORAGE_KEY = 'briefready.guest.v2';
 const VALID_STATUSES = new Set(['confirmed', 'unclear', 'missing']);
 const VALID_KEYS = new Set(FIELD_KEYS);

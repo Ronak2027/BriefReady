@@ -66,6 +66,7 @@ const makeAiPayload = (overrides = {}) =>
       text: `What about ${key}?`,
       reason: `Need ${key}`,
     })),
+    conflicts: [],
   });
 
 test.before(async () => {
