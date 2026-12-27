@@ -20,7 +20,7 @@ export async function analyzeText(input) {
   const messages =
     typeof input === 'object' && Array.isArray(input.messages) && input.messages.length > 0
       ? input.messages.map((m, i) => ({
-          id: m.id || `m${i + 1}`,
+          id: `m${i + 1}`,
           order: i,
           sender: m.sender || 'Client',
           role: m.role || 'client',

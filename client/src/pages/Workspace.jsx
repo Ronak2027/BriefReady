@@ -161,7 +161,10 @@ function WorkspaceInner({ guest = false }) {
     abort.current = ctrl;
     setPhase('loading');
     try {
-      const r = await api.analyze({ text, messages: msgsToSend, title: title || undefined, save: signedIn ? save : false }, ctrl.signal);
+      const payload = msgsToSend?.length
+        ? { messages: msgsToSend, title: title || undefined, save: signedIn ? save : false }
+        : { text, title: title || undefined, save: signedIn ? save : false };
+      const r = await api.analyze(payload, ctrl.signal);
       if (seq !== reqSeqRef.current) return;
       const res = r.result;
       if (res.empty || res.fields.every((f) => f.status === 'missing')) {

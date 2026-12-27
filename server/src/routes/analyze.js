@@ -16,7 +16,6 @@ r.post(
     const settings = await getSettings();
     const maxMessages = settings.maxMessages || 20;
     const messageSchema = z.object({
-      id: z.string().trim().min(1).max(20).optional(),
       sender: z.string().trim().max(80).default('Client'),
       role: z.enum(['client', 'me', 'unknown']).default('client'),
       sentAt: z.string().max(80).nullable().optional(),
@@ -24,19 +23,30 @@ r.post(
       text: z.string().trim().min(1).max(settings.maxChars),
     });
     const d = parse(
-      z.object({
-        text: z.string().trim().min(1, 'Paste a client request first.').max(settings.maxChars, `Keep the request under ${settings.maxChars} characters.`),
-        messages: z.array(messageSchema).min(1).max(maxMessages, `Keep threads to at most ${maxMessages} messages.`).optional(),
-        title: z.string().trim().max(120).optional(),
-        save: z.boolean().optional(),
-      }),
+      z
+        .object({
+          text: z.string().trim().min(1, 'Paste a client request first.').max(settings.maxChars, `Keep the request under ${settings.maxChars} characters.`).optional(),
+          messages: z.array(messageSchema).min(1).max(maxMessages, `Keep threads to at most ${maxMessages} messages.`).optional(),
+          title: z.string().trim().max(120).optional(),
+          save: z.boolean().optional(),
+        })
+        .refine((v) => Boolean(v.text || v.messages?.length), { message: 'Paste a client request first.', path: ['text'] }),
       req.body,
     );
-    const totalChars = d.messages ? d.messages.reduce((n, m) => n + m.text.length, 0) : d.text.length;
+    const serverMessages = d.messages?.map((m, i) => ({
+      id: `m${i + 1}`,
+      order: i,
+      sender: m.sender || 'Client',
+      role: m.role || 'client',
+      sentAt: m.sentAt ?? null,
+      kind: i === 0 ? 'request' : m.kind || 'reply',
+      text: m.text,
+    }));
+    const totalChars = serverMessages ? serverMessages.reduce((n, m) => n + m.text.length, 0) : d.text.length;
     if (totalChars > settings.maxChars) {
       throw new AppError(400, 'VALIDATION', `Keep the request under ${settings.maxChars} characters.`);
     }
-    const requestText = d.messages ? d.messages.map((m) => m.text).join('\n\n') : d.text;
+    const requestText = serverMessages ? serverMessages.map((m) => m.text).join('\n\n') : d.text;
     const user = req.user;
     const ipHash = hashIp(clientIp(req));
     const started = Date.now();
@@ -59,7 +69,7 @@ r.post(
 
     let result;
     try {
-      result = await analyzeText(d.messages ? { text: requestText, messages: d.messages } : requestText);
+      result = await analyzeText(serverMessages ? { text: requestText, messages: serverMessages } : requestText);
     } catch (e) {
       if (!disconnected) {
         await AnalysisLog.create({ userId: user?._id ?? null, ipHash, result: 'error', errorCode: e.code || 'INTERNAL', latencyMs: Date.now() - started, inputLength: requestText.length, model: MODEL });

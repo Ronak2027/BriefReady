@@ -72,6 +72,14 @@ const DATE_PATTERNS = [
   new RegExp(`\\b${MONTHS}\\s+\\d{1,2}(?:st|nd|rd|th)?(?:,?\\s+\\d{2,4})?\\b`, 'i'),
 ];
 
+function extractCalendarDate(text = '') {
+  for (const re of DATE_PATTERNS) {
+    const m = text.match(re);
+    if (m) return m[0];
+  }
+  return null;
+}
+
 function hasRealCalendarDate(text = '') {
   return DATE_PATTERNS.some((re) => re.test(text));
 }
@@ -109,16 +117,23 @@ export function applyStatusRules(field) {
   if (!field || field.status === 'missing') return field;
   if (field.status !== 'confirmed') return field;
 
+  const allQuotes = [
+    ...(Array.isArray(field.evidence) ? field.evidence.map((e) => e?.quote || '') : []),
+    field.quote || '',
+  ]
+    .filter(Boolean)
+    .join(' ');
+
   if (!field.value || !field.value.trim()) {
-    return { ...field, status: field.quote ? 'unclear' : 'missing' };
+    return { ...field, status: allQuotes ? 'unclear' : 'missing' };
   }
-  if (field.key === 'deadline' && !hasRealCalendarDate(field.quote || '')) {
+  if (field.key === 'deadline' && !hasRealCalendarDate(allQuotes)) {
     return { ...field, status: 'unclear' };
   }
-  if (field.key === 'features' && hasUnspecifiedFeatureCategory(`${field.quote || ''} ${field.value || ''}`)) {
+  if (field.key === 'features' && hasUnspecifiedFeatureCategory(`${allQuotes} ${field.value || ''}`)) {
     return { ...field, status: 'unclear' };
   }
-  if (field.key === 'pages' && !hasCountedOrMultiplePages(`${field.quote || ''} ${field.value || ''}`)) {
+  if (field.key === 'pages' && !hasCountedOrMultiplePages(`${allQuotes} ${field.value || ''}`)) {
     return { ...field, status: 'unclear' };
   }
   return field;
@@ -158,6 +173,24 @@ function verifyEvidenceList(rawEvidence, msgMap) {
 const maxMessageOrder = (evList, msgMap) =>
   evList.length ? Math.max(...evList.map((e) => msgMap.get(e.messageId)?.order ?? -1)) : -1;
 
+const DEADLINE_CUE_RE = /\b(launch|deadline|deliver|delivery|live|make\s+it|move\s+it|go\s+live)\b/i;
+
+function findConflictingDeadlineDate(messages, usedOrder, currentValue, currentQuote) {
+  const curDate = extractCalendarDate(`${currentValue || ''} ${currentQuote || ''}`);
+  for (const m of messages) {
+    if (m.role !== 'client' || m.order <= usedOrder) continue;
+    const sentences = String(m.text || '').split(/(?<=[.!?\n])\s+/);
+    for (const s of sentences) {
+      if (!DEADLINE_CUE_RE.test(s)) continue;
+      const d = extractCalendarDate(s);
+      if (d && (!curDate || d.toLowerCase() !== curDate.toLowerCase())) {
+        return { oldDate: curDate || currentValue || currentQuote, newDate: d };
+      }
+    }
+  }
+  return null;
+}
+
 export function verifyThreadFields(messages, modelFields, vagueSpansByMsg = {}) {
   const msgMap = new Map((messages || []).map((m) => [m.id, m]));
 
@@ -168,6 +201,8 @@ export function verifyThreadFields(messages, modelFields, vagueSpansByMsg = {}) 
       return { ...base, status: 'missing', value: '', quote: null, aiStatus: 'missing', aiValue: '' };
     }
 
+    let value = f.value || '';
+    let status = f.status;
     const rawEvidence = f.evidence?.length ? f.evidence : f.quote ? [{ messageId: messages[0]?.id, quote: f.quote }] : [];
     let evidence = verifyEvidenceList(rawEvidence, msgMap);
 
@@ -176,28 +211,56 @@ export function verifyThreadFields(messages, modelFields, vagueSpansByMsg = {}) 
       if (!h || !h.value?.trim()) continue;
       const hEv = verifyEvidenceList(h.evidence, msgMap);
       if (!hEv.length) continue;
-      const hRuled = applyStatusRules({ key, status: h.status || 'confirmed', value: h.value, quote: hEv[0].quote });
+      const hRuled = applyStatusRules({ key, status: h.status || 'confirmed', value: h.value, evidence: hEv, quote: hEv[0].quote });
       history.push({ value: h.value, status: hRuled.status, evidence: hEv });
     }
 
-    // Enforce latest client message wins in code
-    if (history.length > 0) {
+    // 3a: If main evidence itself spans multiple client messages with different orders, keep newest as main & move older to history
+    if (evidence.length > 1) {
+      const orders = new Set(evidence.map((e) => msgMap.get(e.messageId)?.order ?? 0));
+      if (orders.size > 1) {
+        const newestOrder = Math.max(...orders);
+        const newestEv = evidence.filter((e) => msgMap.get(e.messageId)?.order === newestOrder);
+        const olderEv = evidence.filter((e) => msgMap.get(e.messageId)?.order !== newestOrder);
+        if (olderEv.length) {
+          const olderVal = (key === 'deadline' && extractCalendarDate(olderEv[0].quote)) || olderEv[0].quote;
+          const newerVal = (key === 'deadline' && extractCalendarDate(newestEv[0].quote)) || value;
+          history.push({ value: olderVal, status, evidence: olderEv });
+          evidence = newestEv;
+          value = newerVal;
+        }
+      }
+    }
+
+    // Enforce latest client message wins in code against history
+    if (history.length > 0 && evidence.length > 0) {
       history.sort((a, b) => maxMessageOrder(b.evidence, msgMap) - maxMessageOrder(a.evidence, msgMap));
       const topHistOrder = maxMessageOrder(history[0].evidence, msgMap);
       const curOrder = maxMessageOrder(evidence, msgMap);
       if (topHistOrder > curOrder) {
         const latest = history.shift();
-        if (evidence.length && f.value?.trim()) {
-          history.unshift({ value: f.value, status: f.status, evidence });
+        if (value.trim()) {
+          history.unshift({ value, status, evidence });
         }
         evidence = latest.evidence;
-        f.value = latest.value;
-        f.status = latest.status;
+        value = latest.value;
+        status = latest.status;
       }
     }
 
     if (!evidence.length) {
       return { ...base, status: 'missing', value: '', quote: null, demoted: true, aiStatus: 'missing', aiValue: '' };
+    }
+
+    // 3b: If deadline uses an older message while a later client message has a conflicting calendar date with deadline cues
+    let conflictDates = null;
+    if (key === 'deadline') {
+      const usedOrder = maxMessageOrder(evidence, msgMap);
+      const conflict = findConflictingDeadlineDate(messages, usedOrder, value, evidence[0].quote);
+      if (conflict) {
+        status = 'unclear';
+        conflictDates = [conflict.oldDate, conflict.newDate];
+      }
     }
 
     const vague = new Set();
@@ -214,22 +277,23 @@ export function verifyThreadFields(messages, modelFields, vagueSpansByMsg = {}) 
     const primary = evidence[0];
     const ruled = applyStatusRules({
       ...base,
-      status: f.status,
-      value: f.value,
+      status,
+      value,
       quote: primary.quote,
       start: primary.start,
       end: primary.end,
       evidence,
       history,
       vagueTerms: [...vague],
-      aiStatus: f.status,
-      aiValue: f.value,
+      aiStatus: status,
+      aiValue: value,
+      ...(conflictDates ? { conflictDates } : {}),
     });
     return { ...ruled, aiStatus: ruled.status, aiValue: ruled.value };
   });
 }
 
-export function normaliseBrief(brief) {
+export function normaliseBrief(brief, lexicon = null) {
   const o = brief?.toObject ? brief.toObject() : { ...brief };
   const messages =
     Array.isArray(o.messages) && o.messages.length > 0
@@ -257,7 +321,12 @@ export function normaliseBrief(brief) {
     return { ...f, status, value, evidence, history };
   });
 
-  return { ...o, messages, fields, counts: countStatuses(fields) };
+  let vagueSpansByMsg = o.vagueSpansByMsg && typeof o.vagueSpansByMsg === 'object' ? o.vagueSpansByMsg : null;
+  if ((!vagueSpansByMsg || Object.keys(vagueSpansByMsg).length === 0) && Array.isArray(lexicon)) {
+    vagueSpansByMsg = Object.fromEntries(messages.map((m) => [m.id, scanVague(m.text || '', lexicon)]));
+  }
+
+  return { ...o, messages, fields, vagueSpansByMsg: vagueSpansByMsg || {}, counts: countStatuses(fields) };
 }
 
 /* ---------- risk ranking ---------- */
@@ -274,6 +343,16 @@ export function rankQuestions(fields, modelQuestions, settings, labels) {
     .map((f) => {
       const score = +(settings.fieldWeights[f.key] * settings.statusFactors[f.status]).toFixed(2);
       const q = modelQuestions.find((x) => x.key === f.key);
+      if (f.conflictDates?.length === 2) {
+        return {
+          key: f.key,
+          text: `Which deadline date is correct: ${f.conflictDates[0]} or ${f.conflictDates[1]}?`,
+          reason: 'Two different deadline dates appear in the client messages.',
+          score,
+          risk: riskBand(score),
+          resolved: false,
+        };
+      }
       const qValid = q?.text?.trim() && (f.status !== 'unclear' || f.key !== 'deadline' || /date/i.test(q.text));
       return {
         key: f.key,

@@ -7,7 +7,7 @@ import mongoose from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 
 const { default: app } = await import('../src/app.js');
-const { User, Brief, AnalysisLog, AppSetting } = await import('../src/models/index.js');
+const { User, Brief, AnalysisLog, AppSetting, LexiconTerm } = await import('../src/models/index.js');
 const { signToken, COOKIE } = await import('../src/middleware/index.js');
 const { ai } = await import('../src/services/gemini.js');
 const { clearCaches } = await import('../src/services/core.js');
@@ -125,4 +125,50 @@ test('Review 3 cancelled analyze does not save brief and Cancel then Analyse lea
   });
   assert.equal(res2.status, 200);
   assert.equal(await Brief.countDocuments({ userId: normalUser._id }), 1);
+});
+
+test('P2-4, P2-5, P2-6 saves vagueSpansByMsg, accepts 20k-char Hindi payload (~117KB), and assigns server message IDs', async (t) => {
+  await Brief.deleteMany({});
+  await AppSetting.findOneAndUpdate({ key: 'main' }, { maxChars: 20000, guestAnalysesPerHour: 30, userAnalysesPerDay: 100 }, { upsert: true });
+  await LexiconTerm.updateOne({ term: 'modern' }, { $setOnInsert: { term: 'modern', category: 'style', risk: 'medium', isActive: true } }, { upsert: true });
+  const { clearCaches: clear } = await import('../src/services/core.js');
+  clear();
+
+  const hindi = 'अ'.repeat(19950);
+  t.mock.method(ai.models, 'generateContent', async () => ({
+    text: JSON.stringify({
+      fields: FIELD_KEYS.map((key) => ({
+        key,
+        status: key === 'style' ? 'unclear' : 'missing',
+        value: key === 'style' ? 'Modern' : '',
+        evidence: key === 'style' ? [{ messageId: 'm2', quote: 'modern design' }] : [],
+        history: [],
+        vagueTerms: key === 'style' ? ['modern'] : [],
+      })),
+      questions: [],
+    }),
+  }));
+
+  // 1) 20k-char Hindi message (~117KB JSON) without duplicate text + duplicate browser IDs 'm1'
+  const res = await fetch(`${baseUrl}/api/analyze`, {
+    method: 'POST',
+    headers: { cookie: normalCookie, 'content-type': 'application/json' },
+    body: JSON.stringify({
+      messages: [
+        { id: 'm1', sender: 'Client', role: 'client', text: hindi },
+        { id: 'm1', sender: 'Client', role: 'client', text: 'modern design' },
+      ],
+      save: true,
+    }),
+  });
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.deepEqual(body.result.messages.map((m) => m.id), ['m1', 'm2']);
+  assert.ok(body.result.vagueSpansByMsg.m2.some((s) => s.term === 'modern'));
+
+  // 2) Reopen saved brief via GET /api/briefs/:id and confirm vagueSpansByMsg is present
+  const got = await fetch(`${baseUrl}/api/briefs/${body.briefId}`, { headers: { cookie: normalCookie } });
+  assert.equal(got.status, 200);
+  const gotBody = await got.json();
+  assert.ok(gotBody.brief.vagueSpansByMsg.m2.some((s) => s.term === 'modern'));
 });

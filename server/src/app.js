@@ -33,7 +33,7 @@ app.use(
 );
 app.use(compression());
 app.use(cors({ origin: env.clientOrigin, credentials: true }));
-app.use(express.json({ limit: '100kb' }));
+app.use(express.json({ limit: '300kb' }));
 app.use(cookieParser());
 
 // reject non-JSON writes (basic CSRF hardening alongside SameSite=Lax)

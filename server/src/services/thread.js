@@ -13,6 +13,12 @@ const MONTHS = {
   dec: 11, december: 11,
 };
 
+function normalizeInvisible(s = '') {
+  return String(s)
+    .replace(/[\u200E\u200F\u202A-\u202E\uFEFF]/g, '')
+    .replace(/\u202F/g, ' ');
+}
+
 function parseTimePart(str = '') {
   const m = str.match(/(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(am|pm)?/i);
   if (!m) return { h: 0, min: 0, sec: 0 };
@@ -31,7 +37,7 @@ function parseTimePart(str = '') {
  */
 export function parseClearDate(raw) {
   if (!raw || typeof raw !== 'string') return null;
-  const s = raw.trim();
+  const s = normalizeInvisible(raw).trim();
   const time = parseTimePart(s);
 
   // ISO: YYYY-MM-DD
@@ -97,21 +103,33 @@ function stripQuotePrefix(block) {
 
 function parseWhatsApp(text) {
   const lines = text.split(/\r?\n/);
+  // [12/12/26, 10:05 AM] Name: text
   const reBracket = /^\[(\d{1,2}[/-]\d{1,2}[/-]\d{2,4},\s*\d{1,2}:\d{2}(?::\d{2})?(?:\s*[AP]M)?)\]\s*([^:]+):\s*(.*)$/i;
+  // [10:05, 12/12/2026] Name: text (WhatsApp Web copy)
+  const reWebBracket = /^\[(\d{1,2}:\d{2}(?::\d{2})?(?:\s*[AP]M)?,\s*\d{1,2}[/-]\d{1,2}[/-]\d{2,4})\]\s*([^:]+):\s*(.*)$/i;
+  // 12/12/2026, 10:05 - Name: text
   const reDash = /^(\d{1,2}[/-]\d{1,2}[/-]\d{2,4},\s*\d{1,2}:\d{2}(?::\d{2})?(?:\s*[ap]m)?)\s*-\s*([^:]+):\s*(.*)$/i;
+  // System line without sender (e.g. "12/12/2026, 10:05 - Messages and calls are end-to-end encrypted.")
+  const reSystemDash = /^(\d{1,2}[/-]\d{1,2}[/-]\d{2,4},\s*\d{1,2}:\d{2}(?::\d{2})?(?:\s*[ap]m)?)\s*-\s+([^:]+)$/i;
+  const reSystemBracket = /^\[(?:\d{1,2}[/-]\d{1,2}[/-]\d{2,4},\s*\d{1,2}:\d{2}(?::\d{2})?(?:\s*[AP]M)?|\d{1,2}:\d{2}(?::\d{2})?(?:\s*[AP]M)?,\s*\d{1,2}[/-]\d{1,2}[/-]\d{2,4})\]\s+[^:]+$/i;
 
   const msgs = [];
   let cur = null;
+  let sawWhatsAppHeader = false;
   for (const line of lines) {
-    const m = line.match(reBracket) || line.match(reDash);
+    const m = line.match(reBracket) || line.match(reWebBracket) || line.match(reDash);
     if (m) {
+      sawWhatsAppHeader = true;
       if (cur) msgs.push(cur);
       const sender = cleanSender(m[2]);
       cur = { sender, role: inferRole(sender), sentAt: m[1].trim(), text: m[3] };
+    } else if (reSystemDash.test(line) || reSystemBracket.test(line)) {
+      sawWhatsAppHeader = true;
+      // ignore WhatsApp system messages that have no sender
     } else if (cur) {
       cur.text += (cur.text ? '\n' : '') + line;
-    } else if (line.trim()) {
-      return null; // non-WhatsApp leading content
+    } else if (line.trim() && !sawWhatsAppHeader) {
+      return null;
     }
   }
   if (cur) msgs.push(cur);
@@ -119,7 +137,6 @@ function parseWhatsApp(text) {
 }
 
 function parseHeaderBlocks(text) {
-  // Split at "From: ..." header blocks (optionally preceded by -----Original Message-----)
   const lines = text.split(/\r?\n/);
   const starts = [];
   for (let i = 0; i < lines.length; i++) {
@@ -133,9 +150,10 @@ function parseHeaderBlocks(text) {
   if (starts.length === 0) return null;
 
   const blocks = [];
+  let leadBlock = null;
   if (starts[0].idx > 0) {
     const lead = lines.slice(0, starts[0].idx).join('\n').trim();
-    if (lead) blocks.push({ sender: 'Client', role: 'client', sentAt: null, text: lead });
+    if (lead) leadBlock = { sender: 'Client', role: 'client', sentAt: null, text: lead, _isUndatedTopReply: true };
   }
 
   for (let s = 0; s < starts.length; s++) {
@@ -169,37 +187,51 @@ function parseHeaderBlocks(text) {
     if (body) blocks.push({ sender, role: inferRole(sender), sentAt, text: body });
   }
 
+  // Undated top reply above a quoted From/Sent block is the newest message, so put it last
+  if (leadBlock) {
+    const dated = blocks.map((b, i) => ({ ...b, _idx: i, _ts: parseClearDate(b.sentAt) }));
+    if (dated.every((b) => b._ts !== null)) {
+      dated.sort((a, b) => a._ts - b._ts || a._idx - b._idx);
+    }
+    const ordered = dated.map(({ _idx, _ts, ...rest }) => rest);
+    ordered.push({ sender: leadBlock.sender, role: leadBlock.role, sentAt: null, text: leadBlock.text });
+    return ordered.length > 1 ? ordered : null;
+  }
+
   return blocks.length > 1 ? blocks : null;
 }
 
 function parseOnWrote(text) {
-  const re = /(?:^|\n)\s*On\s+([^\n,]+(?:,\s*\d{4})?(?:,\s*at\s*[^\n]+)?),\s*([^:\n]+?)\s+wrote:\s*\n/i;
+  // Matches:
+  // "On Mon, 5 Dec 2026 at 10:05, Amit Shah <amit@x.com> wrote:"
+  // "On Mon, Dec 5, 2026 at 10:05 AM Amit Shah <amit@x.com> wrote:" (no comma before name, or wrapped wrote:)
+  // "On 2 Dec 2026, Alice wrote:"
+  const re = /(?:^|\n)\s*On\s+(.+?\b(?:19|20)\d{2}\b(?:\s*(?:at|,)?\s*\d{1,2}:\d{2}(?::\d{2})?(?:\s*[AP]M)?)?)\s*(?:,\s*|\s+)([^\n:]+?)\s+wrote:\s*\n/is;
   const m = text.match(re);
   if (!m) return null;
 
   const before = text.slice(0, m.index).trim();
   const after = text.slice(m.index + m[0].length);
-  const sentAt = m[1].trim();
-  const sender = cleanSender(m[2]);
+  const sentAt = m[1].replace(/\s+/g, ' ').trim();
+  const sender = cleanSender(m[2].replace(/\s+/g, ' '));
 
   const unquoted = stripQuotePrefix(after);
   const nested = parseOnWrote(unquoted) || parseHeaderBlocks(unquoted);
 
   const msgs = [];
   if (nested) {
-    // First nested message belongs to the "On ... wrote:" sender/date if it has no own sender/date
-    if (nested[0] && !nested[0].sentAt) {
-      nested[0].sentAt = sentAt;
-      if (nested[0].sender === 'Client') {
-        nested[0].sender = sender;
-        nested[0].role = inferRole(sender);
-      }
+    // If the first nested message is an undated top reply, it actually belongs to this "On ... wrote:" sender/date
+    const last = nested[nested.length - 1];
+    if (last && !last.sentAt && last.sender === 'Client') {
+      last.sentAt = sentAt;
+      last.sender = sender;
+      last.role = inferRole(sender);
     }
     msgs.push(...nested);
   } else if (unquoted) {
     msgs.push({ sender, role: inferRole(sender), sentAt, text: unquoted });
   }
-  if (before) msgs.push({ sender: 'Client', role: 'client', sentAt: null, text: before });
+  if (before) msgs.push({ sender: 'Client', role: 'client', sentAt: null, text: before, _isUndatedTopReply: true });
   return msgs.length > 1 ? msgs : null;
 }
 
@@ -215,7 +247,6 @@ function deduplicateQuotedCopies(msgs) {
       if (pos > 0 && text.slice(pos).trim() === other) {
         text = text.slice(0, pos).replace(/\n+[-_\s]*$/, '').trim();
       } else if (norm(text) !== norm(other)) {
-        // Check trailing > quoted lines matching other
         const lines = text.split(/\r?\n/);
         let cut = lines.length;
         while (cut > 0 && /^\s*>/.test(lines[cut - 1])) cut--;
@@ -236,7 +267,7 @@ function deduplicateQuotedCopies(msgs) {
  * Single messages stay 1 message.
  */
 export function parseThread(rawText = '') {
-  const text = String(rawText || '').trim();
+  const text = normalizeInvisible(rawText).trim();
   if (!text) return [];
 
   let parsed = parseWhatsApp(text) || parseHeaderBlocks(text) || parseOnWrote(text);
@@ -246,7 +277,7 @@ export function parseThread(rawText = '') {
 
   parsed = deduplicateQuotedCopies(parsed);
   if (parsed.length <= 1) {
-    return [{ id: 'm1', order: 0, sender: parsed[0]?.sender || 'Client', role: parsed[0]?.role || 'client', sentAt: parsed[0]?.sentAt || null, kind: 'request', text: parsed[0]?.text || text }];
+    return [{ id: 'm1', order: 0, sender: parsed[0]?.sender || 'Client', role: 'client', sentAt: parsed[0]?.sentAt || null, kind: 'request', text: parsed[0]?.text || text }];
   }
 
   const withDates = parsed.map((m, i) => ({ ...m, _idx: i, _ts: parseClearDate(m.sentAt) }));

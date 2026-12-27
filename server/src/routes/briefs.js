@@ -5,15 +5,15 @@ import { Brief, AnalysisLog } from '../models/index.js';
 import { AppError, parse, wrap } from '../utils/index.js';
 import { requireAuth } from '../middleware/index.js';
 import { FIELD_KEYS, STATUSES } from '../config/index.js';
-import { countStatuses, getSettings, normaliseBrief } from '../services/core.js';
+import { countStatuses, getLexicon, getSettings, normaliseBrief } from '../services/core.js';
 
 const r = Router();
 r.use(requireAuth);
 
 export const briefStatus = (c) => (c.missing === 0 && c.unclear === 0 ? 'completed' : c.confirmed === 0 ? 'draft' : 'needs_review');
 
-const serialize = (b) => {
-  const o = normaliseBrief(b);
+const serialize = (b, lexicon = null) => {
+  const o = normaliseBrief(b, lexicon);
   return { ...o, id: o._id, status: briefStatus(o.counts), completion: Math.round((o.counts.confirmed / 8) * 100) };
 };
 const summary = (b) => ({ id: b._id, title: b.title, createdAt: b.createdAt, updatedAt: b.updatedAt, counts: b.counts, status: briefStatus(b.counts), completion: Math.round((b.counts.confirmed / 8) * 100) });
@@ -106,7 +106,12 @@ r.get(
   }),
 );
 
-r.get('/:id', wrap(async (req, res) => res.json({ brief: serialize(await findOwn(req)) })));
+r.get('/:id', wrap(async (req, res) => {
+  const b = await findOwn(req);
+  const needsLex = !b.vagueSpansByMsg || Object.keys(b.vagueSpansByMsg).length === 0;
+  const lexicon = needsLex ? await getLexicon() : null;
+  res.json({ brief: serialize(b, lexicon) });
+}));
 
 r.patch(
   '/:id',

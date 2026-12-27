@@ -89,6 +89,7 @@ const briefSchema = new Schema(
     fields: [fieldSchema],
     questions: [questionSchema],
     vagueSpans: [{ _id: false, term: String, start: Number, end: Number }],
+    vagueSpansByMsg: { type: Schema.Types.Mixed, default: {} },
     counts: { confirmed: Number, unclear: Number, missing: Number },
     model: String,
   },

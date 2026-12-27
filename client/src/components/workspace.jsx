@@ -84,6 +84,9 @@ export function ThreadReviewPanel({ messages, onChange, onAnalyze, onTreatAsOne,
 
   return (
     <Card title={`We found ${messages.length} messages`} subtitle="Confirm who sent each message and their order (oldest first) before analysing.">
+      <p className="mb-3 rounded-lg border border-indigo-100 bg-brand-tint/60 px-3 py-2 text-xs text-slate-700">
+        Mark your own messages as Me, so they are not treated as client requirements.
+      </p>
       <div className="space-y-3">
         {messages.map((m, i) => (
           <div key={m.id} className="rounded-lg border border-line bg-page p-3.5">
