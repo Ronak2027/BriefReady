@@ -77,7 +77,7 @@ export const FEATURE_CATEGORIES = [
   },
   {
     category: 'maps',
-    categoryPattern: /\b(maps?|geolocation|location\s+picker|map\s+integration)\b/i,
+    categoryPattern: /(?<!site\s)\b(maps?|geolocation|location\s+picker|map\s+integration)\b/i,
     providers: ['google maps', 'mapbox', 'leaflet', 'openstreetmap', 'apple maps', 'here maps'],
   },
 ];

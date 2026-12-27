@@ -105,3 +105,18 @@ test('1.6 buildBriefTitle prefers deliverable, skips From/Date lines, and cuts a
   assert.equal(title.startsWith('Date:'), false);
   assert.equal(title, 'We need an internal analytics portal');
 });
+
+test('Gap 4 applyStatusRules handles edge-case phrases without false positives or negatives', () => {
+  assert.equal(applyStatusRules({ key: 'features', status: 'confirmed', value: 'Contact email is a@b.com', quote: 'contact email is a@b.com' }).status, 'confirmed');
+  assert.equal(applyStatusRules({ key: 'features', status: 'confirmed', value: 'Site map page', quote: 'site map page' }).status, 'confirmed');
+  assert.equal(applyStatusRules({ key: 'features', status: 'confirmed', value: 'Pay by Razorpay', quote: 'pay by Razorpay' }).status, 'confirmed');
+  assert.equal(applyStatusRules({ key: 'features', status: 'confirmed', value: 'Payment integration', quote: 'payment integration' }).status, 'unclear');
+
+  assert.equal(applyStatusRules({ key: 'deadline', status: 'confirmed', value: '5 Jan', quote: 'launch on 5 Jan' }).status, 'confirmed');
+  assert.equal(applyStatusRules({ key: 'deadline', status: 'confirmed', value: '05/01/2027', quote: '05/01/2027' }).status, 'confirmed');
+  assert.equal(applyStatusRules({ key: 'deadline', status: 'confirmed', value: 'in 6 weeks', quote: 'in 6 weeks' }).status, 'unclear');
+  assert.equal(applyStatusRules({ key: 'deadline', status: 'confirmed', value: 'May be ready soon', quote: 'May be ready soon' }).status, 'unclear');
+
+  assert.equal(applyStatusRules({ key: 'pages', status: 'confirmed', value: 'Home and about pages', quote: 'home and about pages' }).status, 'confirmed');
+  assert.equal(applyStatusRules({ key: 'pages', status: 'confirmed', value: 'A few pages', quote: 'a few pages' }).status, 'unclear');
+});

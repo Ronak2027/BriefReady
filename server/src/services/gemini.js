@@ -117,9 +117,9 @@ async function callOnce(contents, timeoutMs) {
 }
 
 /** Returns validated model output. Retries once on 429/5xx/timeout/invalid output within TOTAL_BUDGET_MS. */
-export async function generateBrief(contents) {
+export async function generateBrief(contents, { callFn = callOnce, budgetMs = TOTAL_BUDGET_MS, sleepMs = 1500 } = {}) {
   await acquire();
-  const deadline = Date.now() + TOTAL_BUDGET_MS;
+  const deadline = Date.now() + budgetMs;
   try {
     let lastErr;
     for (let attempt = 0; attempt < 2; attempt++) {
@@ -127,7 +127,7 @@ export async function generateBrief(contents) {
       if (remaining <= 1500) break;
       const attemptTimeout = attempt === 0 ? Math.min(env.geminiTimeout, 22_000, remaining) : Math.min(env.geminiTimeout, remaining);
       try {
-        const raw = await callOnce(contents, attemptTimeout);
+        const raw = await callFn(contents, attemptTimeout);
         let json;
         try {
           json = JSON.parse(raw);
@@ -145,7 +145,7 @@ export async function generateBrief(contents) {
         lastErr = mapError(e);
         const status = e?.status;
         if (status && status < 500 && status !== 429) break; // bad key / bad request: no point retrying
-        if (attempt === 0 && deadline - Date.now() > 4000) await sleep(1500);
+        if (attempt === 0 && deadline - Date.now() > 4000) await sleep(sleepMs);
       }
     }
     if (process.env.NODE_ENV !== 'production' && lastErr) console.error('[gemini]', lastErr.code);
