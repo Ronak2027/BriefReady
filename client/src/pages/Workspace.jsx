@@ -543,10 +543,16 @@ function WorkspaceInner({ guest = false }) {
             </div>
           </div>
 
-          {data.isExample && (
+          {data.isExample && guest && (
             <div role="status" className="no-print flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-200 bg-warn-tint px-4 py-3 text-[13px] text-warn-ink">
               <span><strong>Saved example brief.</strong> This is a sample result, not an analysis of your pasted text.</span>
               <Button size="sm" variant="secondary" onClick={backToMyText}>Back to my text</Button>
+            </div>
+          )}
+
+          {data.isExample && !guest && (
+            <div role="status" className="no-print rounded-lg border border-amber-200 bg-warn-tint px-4 py-3 text-[13px] text-warn-ink">
+              <strong>Example brief.</strong> Try the buttons, your changes can be undone.
             </div>
           )}
 

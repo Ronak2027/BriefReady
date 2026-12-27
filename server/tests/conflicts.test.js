@@ -829,6 +829,15 @@ test('P5-review Findings 1, 2, 3, 7: seeded demo examples have valid aiStatus & 
     const delAll = await fetch(`${url}/api/briefs`, { method: 'DELETE', headers: { cookie } });
     assert.equal(delAll.status, 403);
 
+    // 6.0b: Duplicating an [Example] brief gives isExample: false, no "[Example]" prefix, can be deleted by demo, and survives re-seeding
+    const dupRes = await fetch(`${url}/api/briefs/${bakeryId}/duplicate`, { method: 'POST', headers: { cookie } });
+    assert.equal(dupRes.status, 201);
+    const dupBody = await dupRes.json();
+    assert.equal(dupBody.brief.isExample, false);
+    assert.equal(/\[Example\]/i.test(dupBody.brief.title), false);
+    const delDup = await fetch(`${url}/api/briefs/${dupBody.brief.id}`, { method: 'DELETE', headers: { cookie } });
+    assert.equal(delDup.status, 204);
+
     // Re-seeding restores renamed example title
     const reseeded = await seedDemoExamples(demoUser, []);
     assert.equal(reseeded[0].title, '[Example] Bakery website (Email thread & Contradiction)');

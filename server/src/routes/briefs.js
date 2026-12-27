@@ -321,7 +321,13 @@ r.post(
     delete b._id;
     delete b.createdAt;
     delete b.updatedAt;
-    const copy = await Brief.create({ ...b, title: `Copy of ${b.title}`.slice(0, 120) });
+    const baseTitle = String(b.title || '').replace(/^\[Example\]\s*/i, '').trim() || 'Brief';
+    const copy = await Brief.create({
+      ...b,
+      isExample: false,
+      model: b.model === 'seeded-example' ? 'duplicate' : b.model,
+      title: `Copy of ${baseTitle}`.slice(0, 120),
+    });
     res.status(201).json({ brief: serialize(copy) });
   }),
 );
