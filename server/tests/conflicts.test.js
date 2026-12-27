@@ -1002,6 +1002,107 @@ test('Live-site Bug 3: Stripe reply keeps shop, blog, login, booking and moves o
   assert.ok(feat.history.some((h) => h.value.includes('Razorpay')));
 });
 
+test('Freeze fix 1: reply overriding First is right strips standalone "one-page" leaving "gallery page" (Unclear when 1 page, Confirmed when 2+)', () => {
+  const m1Text = 'I want a one-page site and a separate gallery page.';
+  const msgs = [{ id: 'm1', order: 0, sender: 'Client', role: 'client', text: m1Text }];
+  const evOnePage = { messageId: 'm1', quote: 'a one-page site', start: m1Text.indexOf('a one-page site'), end: m1Text.indexOf('a one-page site') + 15 };
+  const evGallery = { messageId: 'm1', quote: 'a separate gallery page', start: m1Text.indexOf('a separate gallery page'), end: m1Text.indexOf('a separate gallery page') + 23 };
+
+  const initial = {
+    messages: msgs,
+    fields: makeFields({
+      deliverable: { status: 'unclear', value: 'Website', evidence: [evOnePage] },
+      pages: { status: 'unclear', value: 'one-page, gallery page', evidence: [evOnePage, evGallery] },
+    }),
+    conflicts: [
+      {
+        id: 'c1',
+        fieldKeys: ['deliverable', 'pages'],
+        explanation: 'Conflict',
+        a: evOnePage,
+        b: evGallery,
+        question: 'One-page or separate?',
+        status: 'open',
+        previousFieldStates: {
+          deliverable: { status: 'confirmed', value: 'Website', evidence: [evOnePage], history: [] },
+          pages: { status: 'unclear', value: 'one-page, gallery page', evidence: [evOnePage, evGallery], history: [] },
+        },
+      },
+    ],
+    questions: [],
+  };
+
+  const afterFirst = resolveConflict(initial, 'c1', 'first', DEFAULT_SETTINGS);
+  const afterReply = mergeReply(
+    afterFirst,
+    {
+      messages: [...msgs, { id: 'm2', order: 1, sender: 'Client', role: 'client', text: 'Please make it a multi-page website, not one page.' }],
+      fields: makeFields({}),
+      questions: [],
+      conflicts: [],
+    },
+    ['m2'],
+    DEFAULT_SETTINGS,
+  );
+  const pages = afterReply.fields.find((f) => f.key === 'pages');
+  assert.equal(pages.value, 'gallery page');
+  assert.equal(pages.status, 'unclear');
+});
+
+test('Freeze fix 2: Features stays Confirmed when reply only replaces Razorpay with Stripe even if Gemini returns unclear', () => {
+  const m1Text = 'It should have a shop, a blog, customer login, table booking. Payments through Razorpay.';
+  const m2Text = 'Use Stripe for payments.';
+  const evOther = { messageId: 'm1', quote: 'a shop, a blog, customer login, table booking', start: m1Text.indexOf('a shop'), end: m1Text.indexOf('a shop') + 45 };
+  const evRazor = { messageId: 'm1', quote: 'Payments through Razorpay', start: m1Text.indexOf('Payments through Razorpay'), end: m1Text.indexOf('Payments through Razorpay') + 25 };
+
+  const prev = {
+    messages: [{ id: 'm1', order: 0, sender: 'Client', role: 'client', text: m1Text }],
+    fields: makeFields({
+      features: { status: 'confirmed', value: 'Shop, blog, customer login, table booking, Razorpay payments', evidence: [evOther, evRazor] },
+    }),
+    questions: [],
+    conflicts: [],
+  };
+  const merged = mergeReply(
+    prev,
+    {
+      messages: [
+        { id: 'm1', order: 0, sender: 'Client', role: 'client', text: m1Text },
+        { id: 'm2', order: 1, sender: 'Client', role: 'client', text: m2Text },
+      ],
+      fields: makeFields({
+        features: { status: 'unclear', value: 'Stripe payments', evidence: [{ messageId: 'm2', quote: 'Use Stripe for payments', start: 0, end: 23 }] },
+      }),
+      questions: [{ key: 'features', text: 'Any other features?' }],
+      conflicts: [],
+    },
+    ['m2'],
+    DEFAULT_SETTINGS,
+  );
+  assert.equal(merged.fields.find((f) => f.key === 'features').status, 'confirmed');
+  assert.equal(merged.questions.some((q) => q.key === 'features'), false);
+});
+
+test('Freeze fix 3: recoverDeadlineFromMessages ignores negative, past, and customer-delivery sentences, and flags 2 dates in one sentence', () => {
+  const ignoreCases = [
+    'We do not want to launch on 15 January 2027.',
+    'We cannot launch before 10 January 2027.',
+    'We went live on 5 March 2020 with our old site.',
+    'The last developer delivered on 5 March 2024.',
+    'Delivery to customers starts 5 March 2027.',
+  ];
+  for (const txt of ignoreCases) {
+    const out = verifyThreadFields([{ id: 'm1', order: 0, sender: 'Client', role: 'client', text: txt }], [{ key: 'deadline', status: 'missing', value: '', evidence: [] }]);
+    assert.equal(out.find((f) => f.key === 'deadline').status, 'missing', `Should ignore: ${txt}`);
+  }
+
+  const twoInOne = verifyThreadFields(
+    [{ id: 'm1', order: 0, sender: 'Client', role: 'client', text: 'Deliver on 5 March 2027 or launch 9 April 2027.' }],
+    [{ key: 'deadline', status: 'missing', value: '', evidence: [] }],
+  );
+  assert.equal(twoInOne.find((f) => f.key === 'deadline').status, 'unclear');
+});
+
 test('5.0c: Resolved question ticks and edited question text survive First, Second, Not a conflict, and Undo', () => {
   const text = 'I want a simple one-page site for my bakery and a separate gallery page.';
   const msgs = [{ id: 'm1', order: 0, sender: 'Client', role: 'client', text }];

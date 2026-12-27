@@ -132,7 +132,18 @@ const maxMessageOrder = (evList, msgMap) =>
   evList.length ? Math.max(...evList.map((e) => msgMap.get(e.messageId)?.order ?? -1)) : -1;
 
 const DEADLINE_CUE_RE = /\b(launch|deadline|deliver|delivery|live|ready|finish|complete|due|need\s+it\s+by|make\s+it|move\s+it|go\s+live)\b/i;
-const DEADLINE_IGNORE_RE = /\b(opened|founded|established|event|meeting|invoice|started|created|born)\b/i;
+const DEADLINE_IGNORE_RE = /\b(opened|founded|established|event|meeting|invoice|started|created|born|went\s+live|old\s+site|last\s+\w+\s+delivered|was\s+delivered|delivery\s+to\s+customers|customer\s+delivery)\b|\b(?:do\s+not|don't|cannot|can't|won't|will\s+not|not)\s+(?:want\s+to\s+|able\s+to\s+)?(?:launch|deliver|go\s+live)\b/i;
+
+function extractAllCalendarDates(text = '') {
+  const found = [];
+  for (const re of DATE_PATTERNS) {
+    const gre = new RegExp(re.source, re.flags.includes('g') ? re.flags : `${re.flags}g`);
+    for (const m of String(text).matchAll(gre)) {
+      if (!found.some((d) => datesEqual(d, m[0]))) found.push(m[0]);
+    }
+  }
+  return found;
+}
 
 function recoverDeadlineFromMessages(messages = []) {
   const clientMsgs = [...messages].filter((m) => m && m.role === 'client').sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
@@ -143,10 +154,14 @@ function recoverDeadlineFromMessages(messages = []) {
     for (const rawS of sentences) {
       const s = rawS.trim();
       if (!s || !DEADLINE_CUE_RE.test(s) || DEADLINE_IGNORE_RE.test(s)) continue;
-      const d = extractCalendarDate(s);
-      if (!d) continue;
+      const dates = extractAllCalendarDates(s);
+      if (!dates.length) continue;
       const v = verifyQuote(m.text, s);
-      if (v) hits.push({ date: d, ev: { messageId: m.id, quote: v.exact, start: v.start, end: v.end } });
+      if (v) {
+        for (const d of dates) {
+          hits.push({ date: d, ev: { messageId: m.id, quote: v.exact, start: v.start, end: v.end } });
+        }
+      }
     }
     if (hits.length) foundByMsg.push({ msg: m, hits });
   }
@@ -746,7 +761,13 @@ export function mergeReply(previousBrief, newResult, addedIds = [], settings = D
         }
         if (mergedParts.length) {
           finalValue = mergedParts.join(', ');
-          finalStatus = applyStatusRules({ ...next, value: finalValue, evidence }).status;
+          const hasVague = (next.vagueTerms || []).length > 0;
+          const nextHasNamedProvider = FEATURE_CATEGORIES.some((c) =>
+            c.providers.some((p) => new RegExp(`\\b${p}\\b`, 'i').test(finalValue)) ||
+            (c.caseSensitiveProviders || []).some((p) => new RegExp(`\\b${p}\\b`).test(finalValue)),
+          );
+          const candidateStatus = prev.status === 'confirmed' && !hasVague && nextHasNamedProvider ? 'confirmed' : next.status;
+          finalStatus = applyStatusRules({ ...next, status: candidateStatus, value: finalValue, evidence }).status;
         }
       } else if (prev.value?.trim()) {
         if (!history.some((h) => h.value === prev.value)) {
@@ -860,11 +881,12 @@ export function mergeReply(previousBrief, newResult, addedIds = [], settings = D
             nextHist.push({ value: 'One-page site', status: 'confirmed', evidence: onePageSide ? [onePageSide] : [] });
           }
           const cleanedPrevVal = String(prevSnap?.value || '')
-            .replace(/\b(?:a\s+)?(?:simple\s+)?(?:one|single|1)[\s-]?page\s+(?:site|website|app|layout)?\b/gi, '')
+            .replace(/\b(?:a\s+)?(?:simple\s+)?(?:one|single|1)[\s-]?page(?:\s+(?:site|website|app|layout))?\b/gi, '')
             .replace(/^[\s,;:-]+|[\s,;:-]+$/g, '')
+            .replace(/\s*,\s*,+\s*/g, ', ')
             .trim();
           const newVal = cleanedPrevVal || restoredEvs.map((e) => e.quote).join(', ');
-          const ruled = applyStatusRules({ ...pf, status: 'confirmed', value: newVal, evidence: restoredEvs });
+          const ruled = applyStatusRules({ ...pf, status: 'confirmed', value: newVal, evidence: restoredEvs, quote: restoredEvs[0]?.quote || null });
           pf.value = newVal;
           pf.status = ruled.status;
           pf.aiValue = newVal;
