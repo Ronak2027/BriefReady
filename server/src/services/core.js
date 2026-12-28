@@ -818,7 +818,8 @@ export function mergeReply(previousBrief, newResult, addedIds = [], settings = D
       const mf = fields.find((f) => f.key === a.key);
       if (!mf || mf.status !== 'confirmed') return null; // became open again -> move back to open
       if (changedSet.has(a.key)) {
-        return { ...a, answer: mf.evidence?.[0]?.quote || mf.value, messageId: mf.evidence?.[0]?.messageId || null };
+        const replyEv = (mf.evidence || []).find((ev) => addedSet.has(ev.messageId));
+        return { ...a, answer: replyEv?.quote || mf.evidence?.[0]?.quote || mf.value, messageId: replyEv?.messageId || mf.evidence?.[0]?.messageId || null };
       }
       return a;
     })
@@ -829,11 +830,12 @@ export function mergeReply(previousBrief, newResult, addedIds = [], settings = D
   for (const q of prevOpen) {
     const mf = fields.find((f) => f.key === q.key);
     if (mf?.status === 'confirmed' && changedSet.has(q.key) && !answeredKeys.has(q.key)) {
+      const replyEv = (mf.evidence || []).find((ev) => addedSet.has(ev.messageId));
       answeredQuestions.push({
         key: q.key,
         text: q.text,
-        answer: mf.evidence?.[0]?.quote || mf.value,
-        messageId: mf.evidence?.[0]?.messageId || null,
+        answer: replyEv?.quote || mf.evidence?.[0]?.quote || mf.value,
+        messageId: replyEv?.messageId || mf.evidence?.[0]?.messageId || null,
       });
       answeredKeys.add(q.key);
       openMap.delete(q.key);

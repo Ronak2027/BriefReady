@@ -32,9 +32,12 @@
 @media (max-width: 767px) { input, select, textarea { font-size: 16px; } }
 
 @media print {
+  @page { margin: 12mm; }
+  html, body { height: auto !important; min-height: 0 !important; margin: 0 !important; background: #ffffff !important; }
   aside, nav, .no-print { display: none !important; }
+  .min-h-screen { min-height: 0 !important; }
   .print-main { padding-left: 0 !important; }
+  .print-main > main { padding-top: 0 !important; padding-bottom: 0 !important; }
   .lg\:sticky { position: static !important; }
   .card { break-inside: avoid; page-break-inside: avoid; box-shadow: none !important; }
-  body { background: #ffffff !important; }
 }

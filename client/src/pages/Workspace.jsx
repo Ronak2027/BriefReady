@@ -529,7 +529,7 @@ function WorkspaceInner({ guest = false }) {
                 {signedIn && data.id && <button className="icon-btn" aria-label="Rename brief" onClick={() => { setNewTitle(data.title); setRenaming(true); }}><Pencil className="h-4 w-4" /></button>}
               </div>
               <p className="mt-1 flex items-center gap-1.5 text-xs text-muted" aria-live="polite">
-                {saving ? <><Loader2 className="h-3 w-3 animate-spin" /> Saving…</> : dirty ? 'Unsaved changes' : data.id ? <><Check className="h-3 w-3 text-ok" /> All changes saved</> : 'Not saved - this brief only lives in this tab'}
+                {guest || !data.id ? 'Not saved - this brief only lives in this tab' : saving ? <><Loader2 className="h-3 w-3 animate-spin" /> Saving…</> : dirty ? 'Unsaved changes' : <><Check className="h-3 w-3 text-ok" /> All changes saved</>}
               </p>
             </div>
             <div className="no-print flex flex-wrap items-center gap-2">
@@ -564,14 +564,57 @@ function WorkspaceInner({ guest = false }) {
           )}
 
           {replySummary && (
-            <div role="status" className="rounded-lg border border-emerald-200 bg-ok-tint px-4 py-3 text-[13px] font-medium text-ok-ink">
+            <div
+              role="status"
+              className={cx(
+                'rounded-lg border px-4 py-3 text-[13px] font-medium',
+                !replySummary.allConfirmed && replySummary.settled === 0 && replySummary.changed === 0
+                  ? 'border-amber-200 bg-warn-tint text-warn-ink'
+                  : 'border-emerald-200 bg-ok-tint text-ok-ink',
+              )}
+            >
               {replySummary.allConfirmed
                 ? 'All fields are Confirmed — this brief is ready!'
                 : replySummary.settled === 0 && replySummary.changed === 0
-                  ? `The reply did not settle any new fields. ${replySummary.openQuestions} ${replySummary.openQuestions === 1 ? 'question' : 'questions'} still open.`
+                  ? "This reply did not answer any open question, so nothing changed. Paste the client's answers, for example: Launch on 15 March 2027. Use Razorpay."
                   : `${replySummary.settled} ${replySummary.settled === 1 ? 'field' : 'fields'} settled, ${replySummary.changed} changed, ${replySummary.openQuestions} ${replySummary.openQuestions === 1 ? 'question' : 'questions'} still open.`}
             </div>
           )}
+
+          {(() => {
+            const allConfirmed = data.fields?.every((f) => f.status === 'confirmed');
+            const hasOpenConflict = (data.conflicts || []).some((c) => c.status === 'open');
+            const goToQuestions = () => document.getElementById('questions-card')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            const goToReply = () => {
+              const card = document.getElementById('reply-card');
+              const ta = document.getElementById('reply-textarea');
+              card?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+              if (ta) setTimeout(() => ta.focus({ preventScroll: true }), 150);
+            };
+            return (
+              <div className="no-print rounded-lg border border-line bg-white px-4 py-3 text-[13px] shadow-card">
+                <p className="font-semibold text-ink">What to do next</p>
+                {allConfirmed ? (
+                  <p className="mt-1 text-slate-700">Your brief is complete. Export it and start the project.</p>
+                ) : (
+                  <ol className="mt-1.5 list-inside list-decimal space-y-1 text-slate-700">
+                    <li>Check the brief below.</li>
+                    {hasOpenConflict && <li>Choose which statement is right in Contradictions.</li>}
+                    <li>
+                      <button type="button" onClick={goToQuestions} className="text-left font-medium text-brand hover:underline">
+                        Copy the questions and send them to your client.
+                      </button>
+                    </li>
+                    <li>
+                      <button type="button" onClick={goToReply} className="text-left font-medium text-brand hover:underline">
+                        When the client answers, paste their reply in the reply box.
+                      </button>
+                    </li>
+                  </ol>
+                )}
+              </div>
+            );
+          })()}
 
           <div className="grid items-start gap-5 lg:grid-cols-[38%_minmax(0,1fr)]">
             <div className="min-w-0 space-y-5 lg:sticky lg:top-24">

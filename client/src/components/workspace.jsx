@@ -396,7 +396,7 @@ export function QuestionsPanel({ questions, fields, onChange }) {
     (await copyText(questionsMessage(open))) ? toast.success('Questions copied to clipboard') : toast.error('Could not copy');
   };
   return (
-    <Card title="Questions to Ask Your Client" subtitle="Resolve the most important unknowns before starting the project." action={<span className="no-print"><Button size="sm" variant="secondary" icon={Copy} onClick={copyAll}>Copy All Questions</Button></span>}>
+    <Card id="questions-card" className="scroll-mt-24" title="Questions to Ask Your Client" subtitle="Resolve the most important unknowns before starting the project." action={<span className="no-print"><Button size="sm" variant="secondary" icon={Copy} onClick={copyAll}>Copy All Questions</Button></span>}>
       {questions.length === 0 ? <p className="py-4 text-center text-sm text-muted">Nothing is open - every field is confirmed. No questions needed.</p> : (
         <ol className="space-y-3">{questions.map((q) => {
           const field = fields.find((f) => f.key === q.key);
@@ -439,8 +439,9 @@ export function ReplyPanel({ value, onChange, onSubmit, onUndo, canUndo, loading
       : '';
 
   return (
-    <Card title="Got a reply? Paste the client's answers here" subtitle="Paste numbered answers or a follow-up email. Only new or changed fields will update.">
+    <Card id="reply-card" className="scroll-mt-24" title="Got a reply? Paste the client's answers here" subtitle="Paste what your client wrote back to your questions. Only new or changed fields will update.">
       <textarea
+        id="reply-textarea"
         rows={4}
         value={value}
         onChange={(e) => onChange(e.target.value)}

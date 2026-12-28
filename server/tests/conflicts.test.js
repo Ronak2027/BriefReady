@@ -1201,6 +1201,58 @@ test('Post-freeze Fix 1: ONE_PAGE_REJECT_RE in detectOnePageConflict/model confl
   }
 });
 
+test('User-testing items 3 & 5: Answered uses quote from reply (not older quote), and openQuestions excludes resolved questions', () => {
+  const m1Text = 'We need a shop, a blog, and payment integration.';
+  const m2Text = 'Use Razorpay for payments.';
+  const evShop = { messageId: 'm1', quote: 'a shop, a blog, and payment integration', start: 8, end: 48 };
+  const evRazor = { messageId: 'm2', quote: 'Use Razorpay for payments.', start: 0, end: 26 };
+
+  const prev = {
+    messages: [{ id: 'm1', order: 0, sender: 'Client', role: 'client', text: m1Text }],
+    fields: makeFields({
+      features: { status: 'unclear', value: 'Shop, blog, payment integration', evidence: [evShop] },
+      deadline: { status: 'missing', value: '' },
+      done: { status: 'missing', value: '' },
+    }),
+    questions: [
+      { key: 'features', text: 'Which payment provider?', reason: 'Unclear', score: 0.64, risk: 'medium', resolved: false },
+      { key: 'deadline', text: 'When is the deadline?', reason: 'Missing', score: 0.9, risk: 'high', resolved: true },
+      { key: 'done', text: 'What is Definition of Done?', reason: 'Missing', score: 0.9, risk: 'high', resolved: false },
+    ],
+    answeredQuestions: [],
+    conflicts: [],
+  };
+
+  const merged = mergeReply(
+    prev,
+    {
+      messages: [
+        { id: 'm1', order: 0, sender: 'Client', role: 'client', text: m1Text },
+        { id: 'm2', order: 1, sender: 'Client', role: 'client', text: m2Text },
+      ],
+      fields: makeFields({
+        features: { status: 'confirmed', value: 'Shop, blog, Razorpay payments', evidence: [evShop, evRazor] },
+      }),
+      questions: [
+        { key: 'deadline', text: 'When is the deadline?' },
+        { key: 'done', text: 'What is Definition of Done?' },
+      ],
+      conflicts: [],
+    },
+    ['m2'],
+    DEFAULT_SETTINGS,
+  );
+
+  const ansFeat = merged.answeredQuestions.find((a) => a.key === 'features');
+  assert.ok(ansFeat);
+  assert.equal(ansFeat.answer, 'Use Razorpay for payments.');
+  assert.equal(ansFeat.messageId, 'm2');
+  // deadline was marked resolved: true, so it is excluded from openQuestions (6 remaining out of 7 ranked)
+  assert.equal(merged.questions.find((q) => q.key === 'deadline')?.resolved, true);
+  assert.equal(merged.summary.openQuestions, merged.questions.filter((q) => !q.resolved).length);
+  assert.equal(merged.summary.openQuestions, 6);
+});
+
 test('5.0c: Resolved question ticks and edited question text survive First, Second, Not a conflict, and Undo', () => {
   const text = 'I want a simple one-page site for my bakery and a separate gallery page.';
   const msgs = [{ id: 'm1', order: 0, sender: 'Client', role: 'client', text }];
