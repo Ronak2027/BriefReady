@@ -3,13 +3,13 @@
 ## 1. Summary
 
 - **Date:** 28 December 2026
-- **Version tested:** commit `4535bea`. Two small fixes were then made in `4099f3e`, the version on the live site. Only those two fixes, the 24 tests that need no database and the client build were checked again on `4099f3e`
-- **Automated tests:** 56 of 56 server tests passed, and the client build passed (run on the team's computer, commit `4099f3e`)
+- **Version tested:** the full check was done on commit `4535bea`. Small fixes followed in `4099f3e` and `1917e06`, which is the code on the live site. After each one, we checked the changed parts, the 24 tests that need no database, and the client build. All three promised improvements were also checked again on the live site
+- **Automated tests:** 57 of 57 server tests passed, and the client build passed (run on the team's computer, commit `1917e06`)
 - **Feature, admin and error checks:** done on the live site with the real Google Gemini, and on a local copy with a test database and a fake AI
-- **Known bugs still open:** none. The last two found (T1 and T2) are fixed, see section 9.
+- **Known bugs still open:** none. The last ones found are fixed, see section 9.
 - **Not tested:** see section 10
 
-**Who did the checks:** Claude, an AI reviewer, ran the checks in sections 4 to 6 for the team. Real people test the product separately (section 11).
+**Who did the checks:** Claude, an AI reviewer, ran the checks in sections 4 to 6 for the team. Real people tested the product separately (section 11).
 
 "Live" in the tables means the live site with the real Gemini. "Local" means a local copy with a fake AI.
 
@@ -146,13 +146,13 @@ The analysis in check 6 was done on commit `224317c`. The reply and undo in chec
 
 ## 7. Automated tests
 
-`npm test` in `server/` on commit `4099f3e`: **56 passed, 0 failed**. `npm run build` in `client/`: **passed**.
+`npm test` in `server/` on commit `1917e06`: **57 passed, 0 failed**. `npm run build` in `client/`: **passed**.
 
 The team's full run used MongoDB in memory and a fake AI. The reviewer also ran the 24 tests that need no database, and all 24 passed.
 
 | File | What it covers | Number of tests | Result |
 | :--- | :--- | :--- | :--- |
-| `conflicts.test.js` | Contradictions, example briefs, deadline safety rules, safe error messages | 19 | PASS |
+| `conflicts.test.js` | Contradictions, example briefs, deadline safety rules, safe error messages, answers taken from the reply | 20 | PASS |
 | `core.test.js` | Quote checks, status rules, question ranking, vague words, guest data | 14 | PASS |
 | `thread.test.js` | Splitting email and WhatsApp threads, removing repeated quotes, sorting | 8 | PASS |
 | `analyze.test.js` | Hourly limit, cancelled requests, long Hindi text | 4 | PASS |
@@ -160,7 +160,7 @@ The team's full run used MongoDB in memory and a fake AI. The reviewer also ran 
 | `gemini.test.js` | AI timeout and retry | 2 | PASS |
 | `reply.test.js` | Merging replies, protecting edited fields, repeated replies, undo | 2 | PASS |
 | `briefs.test.js` | Saving changes, old briefs, ownership | 1 | PASS |
-| **Total** | | **56** | **PASS** |
+| **Total** | | **57** | **PASS** |
 
 ## 8. Bugs found and fixed
 
@@ -176,14 +176,18 @@ The team's full run used MongoDB in memory and a fake AI. The reviewer also ran 
 | Headings were missing when printing | Print styles hid every heading bar | Only the menu and buttons are hidden |
 | "Log out" could not be seen in the side menu | The menu opened below the screen | It now opens upwards |
 
-## 9. Last two bugs, found in this review and fixed
+## 9. Last problems found and fixed
 
-Both were fixed in commit `4099f3e`, and each has its own automated test.
+T1 and T2 were found in this review and fixed in commit `4099f3e`. U1 to U4 came from the first user test and were fixed in `1917e06`.
 
 | # | Problem | Fix | Checked again |
 | :--- | :--- | :--- | :--- |
 | T1 | Turning a vague term off, or editing one setting, reset its category and risk | Only the settings that were sent are saved (`admin.js`) | Local: category, risk and hint stayed the same. Samples also keep their category |
 | T2 | `/api/health` could say "down" while the site worked | It now connects again before it answers (`app.js`) | Live: "up" three times out of three |
+| U1 | A user did not know what to do after the analysis | A "What to do next" guide with links to the questions and the reply box | Local: works at 390, 768 and 1366px and with the keyboard. Live: the guide is shown |
+| U2 | A user typed his own comment in the reply box, and the message did not explain why nothing changed | Clearer text, and an amber message with an example | Local: the same comment now shows the new message |
+| U3 | The Answered list could show an older quote | It now shows the words from the client's reply | Automated test |
+| U4 | Printing added an empty last page | Print styles corrected | Local: no empty page on Letter or A4 |
 
 ## 10. Known limits and what was not tested
 
@@ -191,9 +195,11 @@ Both were fixed in commit `4099f3e`, and each has its own automated test.
 - No physical phone was used. Phone size was tested in a desktop browser.
 - AI accuracy has not been measured. 15 requests are ready, but people must add the correct answers first.
 - The same contradiction can sometimes appear in two questions. This happened once on the live site.
+- Gemini is sometimes unavailable. On 28 December one live analysis failed with "Could not reach the AI. Try again.", and the next try worked.
+- One user said that loading takes time. We have not measured the loading time.
 - The AI can give slightly different answers to the same text. Our own rules decide the final status.
 - Pasted text is sent to Google Gemini, so confidential details should not be pasted.
 
 ## 11. User testing
 
-See `docs/USER_TESTING.md`. Results will be added by the team.
+9 people outside our team tested the live site on 28 December 2026. All 9 said they finished without help, and they marked 53 of 58 questions as useful. An earlier tester got stuck, and that led to fixes U1 and U2. The times in the results are the testers' own answers and were not measured. Full results: `docs/USER_TESTING.md`.

@@ -21,12 +21,20 @@ BriefReady turns vague, multi-message client requests into structured, editable 
 
 ## Screenshots
 
-*(Add screenshots to `docs/screenshots/` and link them below before submission)*
+### Landing page
+![Landing page](docs/screenshots/landing.png)
 
-- `[ ]` Landing page & Guest workspace
-- `[ ]` Email thread review & highlighted brief
-- `[ ]` Contradictions panel & Reply loop
-- `[ ]` Admin console
+### Email-thread review
+![Email-thread review](docs/screenshots/thread-review.png)
+
+### Contradictions
+![Contradictions](docs/screenshots/contradictions.png)
+
+### Brief after a client reply
+![Brief after a client reply](docs/screenshots/reply-loop.png)
+
+### Ranked questions
+![Ranked questions](docs/screenshots/questions.png)
 
 ---
 
@@ -154,13 +162,13 @@ The root [vercel.json](vercel.json) configures Vercel Services:
 - `frontend`: `client/` (Vite SPA with `/index.html` fallback)
 - `backend`: `server/src/app.js` (Express API under `/api/*`)
 
-Set all `server/.env` and `client/.env` variables in your Vercel project settings, deploy from `main`, and verify the Admin Console limits (`maxChars: 20000`, `maxMessages: 20`, `guestAnalysesPerHour: 30`, `userAnalysesPerDay: 100`).
+Set all `server/.env` and `client/.env` variables in your Vercel project settings, deploy from `main`, and verify the Admin Console limits (`maxChars: 20000`, `guestAnalysesPerHour: 30`, `userAnalysesPerDay: 100`).
 
 ---
 
 ## Common Problems & Known Limits
 
-- **Stored DB settings override code defaults:** If an older database already has `AppSetting` (`maxChars: 5000`, `guestAnalysesPerHour: 3`), update those values in **Admin Console → Risk Weights / Settings**.
+- Settings saved in the database replace the defaults in the code. Change them in Admin Console → Risk Weights.
 - **First-time `mongodb-memory-server` download:** `npm run dev:mem` and `npm test` need internet access on first run to download the local MongoDB binary (cached afterwards).
 - **Quota / rate limits:** Guests and the shared demo account are limited per hashed IP (`30/hr` default); regular signed-in users are limited per account (`100/day` default). When Gemini is busy or rate-limited, users can view a clearly labelled static example result without losing their pasted text.
 - **Character & thread limits:** Up to `20,000` characters and `20` messages per brief/thread (`300kb` Express JSON limit).
@@ -179,4 +187,4 @@ Set all `server/.env` and `client/.env` variables in your Vercel project setting
 ## AI Tools & Libraries Disclosure
 
 - **Core libraries:** React 19, Vite, Tailwind CSS, React Router, Axios, Recharts, Lucide React, React Hot Toast; Express 4, Mongoose, Zod, Ajv, `@google/genai`, `bcryptjs`, `jsonwebtoken`, `helmet`.
-- **AI coding tools used:** *TODO: list the AI coding tools/assistants used by the team during development.*
+- **AI tools used:** Google Gemini is the AI model inside the product. Google Antigravity was used to write code from the team's instructions. Claude was used for planning, prompts, code review, testing and drafting documents.
