@@ -187,3 +187,34 @@ test('Step B login rate limit allows >10 correct demo logins but blocks >10 wron
   const blocked = await req('POST', '/api/auth/login', null, { email: 'demo@judge.dev', password: 'WrongPassword1' });
   assert.equal(blocked.status, 429, '11th wrong password should be rate-limited with 429');
 });
+
+test('PATCH /api/admin/lexicon/:id keeps category and risk when only isActive is sent', async () => {
+  const term = await LexiconTerm.create({ term: 'several', category: 'quantity', risk: 'low', hint: 'Ask exact count', isActive: true });
+  const res = await req('PATCH', `/api/admin/lexicon/${term._id}`, adminCookie, { isActive: false });
+  assert.equal(res.status, 200);
+  assert.equal(res.data.item.isActive, false);
+  assert.equal(res.data.item.category, 'quantity');
+  assert.equal(res.data.item.risk, 'low');
+  assert.equal(res.data.item.hint, 'Ask exact count');
+});
+
+test('/api/health says up after connection drops and comes back, and down when unreachable', async (t) => {
+  const origConnect = mongoose.connect.bind(mongoose);
+  const uri = mem.getUri();
+
+  // Drop connection and simulate unreachable DB
+  await mongoose.disconnect();
+  t.mock.method(mongoose, 'connect', async () => {
+    throw new Error('DB unreachable');
+  });
+  const downRes = await req('GET', '/api/health');
+  assert.equal(downRes.status, 503);
+  assert.deepEqual(downRes.data, { status: 'down', db: 'down' });
+
+  // Simulate DB coming back on next /api/health call
+  t.mock.restoreAll();
+  t.mock.method(mongoose, 'connect', async () => origConnect(uri));
+  const upRes = await req('GET', '/api/health');
+  assert.equal(upRes.status, 200);
+  assert.deepEqual(upRes.data, { status: 'ok', db: 'up' });
+});

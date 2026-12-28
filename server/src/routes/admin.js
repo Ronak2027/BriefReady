@@ -140,7 +140,9 @@ const crud = (path, Model, schema, sort) => {
     `/${path}/:id`,
     wrap(async (req, res) => {
       const d = parse(schema.partial(), req.body);
-      const item = await Model.findByIdAndUpdate(oid(req.params.id), d, { new: true, runValidators: true });
+      const bodyKeys = new Set(Object.keys(req.body && typeof req.body === 'object' ? req.body : {}));
+      const update = Object.fromEntries(Object.entries(d).filter(([k]) => bodyKeys.has(k)));
+      const item = await Model.findByIdAndUpdate(oid(req.params.id), update, { new: true, runValidators: true });
       if (!item) throw new AppError(404, 'NOT_FOUND', 'Not found.');
       clearCaches();
       res.json({ item });

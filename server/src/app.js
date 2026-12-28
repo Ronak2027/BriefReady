@@ -47,27 +47,41 @@ app.use('/api', generalLimiter);
 
 // Ensure MongoDB is connected in serverless environments (e.g., Vercel Functions)
 let dbConnectPromise = null;
-app.use('/api', async (_req, _res, next) => {
-  if (mongoose.connection.readyState === 1) return next();
+function ensureDb() {
+  if (mongoose.connection.readyState === 1) return Promise.resolve();
   if (!dbConnectPromise) {
     dbConnectPromise = mongoose
       .connect(env.mongoUri, { serverSelectionTimeoutMS: 15000 })
-      .catch((err) => {
+      .finally(() => {
         dbConnectPromise = null;
-        throw err;
       });
   }
+  return dbConnectPromise;
+}
+
+app.get('/api/health', async (_req, res) => {
+  if (mongoose.connection.readyState !== 1) {
+    try {
+      await Promise.race([
+        ensureDb(),
+        new Promise((_, reject) => setTimeout(() => reject(new Error('DB health timeout')), 3000)),
+      ]);
+    } catch {
+      // report down below
+    }
+  }
+  const up = mongoose.connection.readyState === 1;
+  res.status(up ? 200 : 503).json({ status: up ? 'ok' : 'down', db: up ? 'up' : 'down' });
+});
+
+app.use('/api', async (req, _res, next) => {
+  if (req.path === '/health') return next();
   try {
-    await dbConnectPromise;
+    await ensureDb();
     next();
   } catch (err) {
     next(err);
   }
-});
-
-app.get('/api/health', (_req, res) => {
-  const up = mongoose.connection.readyState === 1;
-  res.status(up ? 200 : 503).json({ status: up ? 'ok' : 'down', db: up ? 'up' : 'down' });
 });
 import { getSettings } from './services/core.js';
 
